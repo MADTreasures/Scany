@@ -85,7 +85,12 @@ void Viewer::init() {
   ready_ = true;
   LOGI("gl", "%s, %s", (const char*)glGetString(GL_RENDERER), (const char*)glGetString(GL_VERSION));
 }
-void Viewer::resize(int w, int h) { std::lock_guard<std::mutex> l(mu_); w_ = std::max(1, w); h_ = std::max(1, h); }
+void Viewer::resize(int w, int h) { std::lock_guard<std::mutex> l(mu_); w = std::max(1, w); h = std::max(1, h); const bool n = w != w_ || h != h_; w_ = w; h_ = h; if (n) refit(); }
+void Viewer::refit() {
+  if (!fitted_ || scan_) return;
+  BBox b = bounds(); if (!b.valid()) return;
+  const float d = fitDist(b); cam_.dist = d; if (animDur_ > 0) to_.dist = d;
+}
 
 void Viewer::freeMesh(GpuMesh& g) {
   glDeleteVertexArrays(1, &g.vao);
@@ -270,6 +275,7 @@ void Viewer::gesture(int type, float dx, float dy, float scale, float fx, float 
     if (std::fabs(ne) < 1.5f) cam_.q = Eigen::AngleAxisf(roll * 0.25f, Vec3f::UnitZ()) * cam_.q;
     cam_.q.normalize();
   } else {
+    fitted_ = false;
     float t = std::tan(kFov / 2), asp = (float)w_ / h_; if (asp < 1) t /= std::sqrt(asp);
     float px = 2 * cam_.dist * t / h_;                       // mm je Pixel in der Zielebene
     Vec3f right = cam_.q.conjugate() * Vec3f::UnitX(), upv = cam_.q.conjugate() * Vec3f::UnitY();
@@ -485,7 +491,7 @@ bool Viewer::draw() {
   for (auto& m : meshes_) m.second.used = false;
   for (auto& c : clouds_) c.second.used = false;
   if (scan_) { scan_->liveView(lv_, lv_.no); more = true; }
-  if (autoFit_ && !scan_) { BBox b = bounds(); if (b.valid()) { cam_.target = b.center(); cam_.dist = fitDist(b); if (cam_.q.isApprox(Eigen::Quaternionf::Identity())) { Json a = Json::object(); (void)a; cam_.q = Eigen::Quaternionf(Eigen::AngleAxisf(0.42f, Vec3f::UnitX()) * Eigen::AngleAxisf(-0.6f, Vec3f::UnitY())); if (upAxis() == 'z') cam_.q = cam_.q * Eigen::Quaternionf(Eigen::AngleAxisf(-(float)M_PI / 2, Vec3f::UnitX())); } autoFit_ = false; } }
+  if (autoFit_ && !scan_) { BBox b = bounds(); if (b.valid()) { cam_.target = b.center(); cam_.dist = fitDist(b); if (cam_.q.isApprox(Eigen::Quaternionf::Identity())) { Json a = Json::object(); (void)a; cam_.q = Eigen::Quaternionf(Eigen::AngleAxisf(0.42f, Vec3f::UnitX()) * Eigen::AngleAxisf(-0.6f, Vec3f::UnitY())); if (upAxis() == 'z') cam_.q = cam_.q * Eigen::Quaternionf(Eigen::AngleAxisf(-(float)M_PI / 2, Vec3f::UnitX())); } autoFit_ = false; fitted_ = true; } }
   if (animDur_ > 0) {
     float k = (float)std::clamp((t - animT0_) / animDur_, 0., 1.), e = k * k * (3 - 2 * k);
     cam_.q = from_.q.slerp(e, to_.q); cam_.target = from_.target + (to_.target - from_.target) * e; cam_.dist = from_.dist * std::pow(to_.dist / from_.dist, e);
@@ -555,9 +561,9 @@ Json Viewer::command(const std::string& cmd, const Json& a) {
     float ax = 0, ay = 0; bool set = d != "fit"; const float h = (float)M_PI / 2;
     if (d == "back") ay = 2 * h; else if (d == "left") ay = h; else if (d == "right") ay = -h; else if (d == "top") ax = h; else if (d == "bottom") ax = -h; else if (d == "iso") { ax = 0.55f; ay = -0.7f; }
     if (set) { c.q = Eigen::Quaternionf(Eigen::AngleAxisf(ax, Vec3f::UnitX()) * Eigen::AngleAxisf(ay, Vec3f::UnitY())); if (upAxis() == 'z') c.q = c.q * Eigen::Quaternionf(Eigen::AngleAxisf(-h, Vec3f::UnitX())); }
-    follow_ = false; autoFit_ = false;
+    follow_ = false; autoFit_ = false; fitted_ = true;
     animateTo(c, 0.3f);
-  } else if (cmd == "inset") { insTop_ = std::max(0.f, a["top"].f()); insBottom_ = std::max(0.f, a["bottom"].f()); }
+  } else if (cmd == "inset") { insTop_ = std::max(0.f, a["top"].f()); insBottom_ = std::max(0.f, a["bottom"].f()); refit(); }
   else if (cmd == "follow") { follow_ = a["mode"].s() == "scanner"; if (follow_) { animDur_ = 0; autoFit_ = false; } }
   else if (cmd == "highlight") { highlight_.clear(); for (auto& i : a["ids"].items()) highlight_.push_back(i.i()); hlVersion_++; }
   else if (cmd == "clip") { clip_ = a["enabled"].b(); if (a["n"].size() == 3) { clipN_ = v3(a["n"]); clipD_ = a["d"].f(); } }

@@ -65,6 +65,8 @@ class Viewer {
   Camera cam_, from_, to_;
   double animT0_ = 0, animDur_ = 0;
   bool follow_ = false, autoFit_ = true, shot_ = false;
+  bool fitted_ = false;                    // Ansicht passt noch zum Fenster: bei Grössenänderung neu einpassen, bis jemand zoomt oder schiebt
+  void refit();
   float insTop_ = 0, insBottom_ = 0;     // von Bedienleisten verdeckt (px)
   float fitDist(const BBox& b) const;
   Camera live_; bool liveInit_ = false;

@@ -395,6 +395,8 @@ RegResult registerGlobal(const PointCloud& src, const PointCloud& dst, const Pro
   const bool pass = fin.rel > 0.10f && fin.e.tight > 0.55f * fin.e.loose;
   if (!pass) LOGW("global", "Keine sichere Übereinstimmung (Überlappung %.0f %%, passend %.0f %%)", 100 * fin.e.loose, 100 * fin.e.tight / std::max(fin.e.loose, 1e-6f));
   else if (second > 0.9f * fin.q) LOGW("global", "Ausrichtung mehrdeutig (symmetrische Form?) – Ergebnis bitte prüfen");
+  // Schwach bestimmte Form (z. B. fast kugelig): Die eindeutige, dicht passende Lage aus der Suche genügt als Beleg; echte Ebenen liegen unter 1e-4
+  if (!r.ok && dg.degenerate && dg.minEig > 1e-4 && dg.overlap >= 0.15f && r.rmse < 0.2f * o.maxDist && fin.e.tight > 0.7f * fin.e.loose && second < 0.6f * fin.q) r.ok = true;
   r.ok = r.ok && pass;
   report(p, 1, stage);
   return r;
