@@ -59,7 +59,8 @@ class ItemController(private val vm: EditorViewModel) : ItemActions {
             // Aufzeichnung mitkopieren, damit auch das Duplikat neu fusioniert und texturiert werden kann
             val scan = store.scanDir(pid, id)
             if (scan.exists()) scan.copyRecursively(store.scanDir(pid, new), overwrite = true)
-            if (src.item.fused) store.docFile(pid, id).copyTo(store.docFile(pid, new), overwrite = true)
+            // nach dem Speichern gilt die Datei, nicht der Stand von vorhin (frisch Importiertes war bis eben ungespeichert)
+            store.docFile(pid, id).takeIf { it.exists() }?.copyTo(store.docFile(pid, new), overwrite = true)
             vm.editProject { q -> q.copy(items = q.items + (q.items.first { it.id == id }).copy(id = new, name = "${src.item.name} (Kopie)")) }
             vm.load(new, p)
             activateNow(new)

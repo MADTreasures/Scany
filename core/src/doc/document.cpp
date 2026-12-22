@@ -52,6 +52,23 @@ void moveRest(DocState& n, const Eigen::Affine3f& T) {
   if (n.markers) { auto k = *n.markers; for (auto& v : k) v = T * v; n.markers = std::make_shared<const std::vector<Vec3f>>(std::move(k)); }
   n.fromScan = T * n.fromScan;
 }
+/// Lage „aufrecht“ für einen Scan. Wird beim ersten Mal neben der Aufzeichnung gemerkt, damit eine spätere Fusion mit
+/// anderen Einstellungen genau gleich liegt (sonst wären Ausrichtungen zu anderen Scans hinfällig).
+bool levelOf(const std::string& dir, const std::optional<BasePlane>& b, const PointCloud& c, Eigen::Affine3f& T) {
+  const std::string file = dir + "/level.json";
+  if (FILE* f = fopen(file.c_str(), "rb")) {
+    char q[1024]; size_t k = fread(q, 1, sizeof q, f); fclose(f);
+    try { Json m = Json::parse(std::string(q, k)); if (m.size() == 16) { for (int i = 0; i < 16; i++) T.matrix()(i / 4, i % 4) = m[i].f(); if (T.matrix().allFinite() && std::fabs(T.linear().determinant() - 1) < 1e-3f) return true; } } catch (const std::exception&) {}
+  }
+  T.setIdentity();
+  if (b) T.linear() = Eigen::Quaternionf::FromTwoVectors(b->n, Vec3f::UnitY()).toRotationMatrix();
+  BBox q; for (auto& v : c.P) q.add(T * v);
+  if (c.empty()) return false;
+  T.translation() = Vec3f(-q.center().x(), b ? b->d : -q.lo.y(), -q.center().z());
+  Json m = Json::array(); for (int i = 0; i < 16; i++) m.push(T.matrix()(i / 4, i % 4));
+  if (FILE* f = fopen(file.c_str(), "wb")) { std::string t = m.dump(); fwrite(t.data(), 1, t.size(), f); fclose(f); }
+  return true;
+}
 float spacingOf(const PointCloud& c) {
   if (c.size() < 10) return 1;
   PointIndex idx(c.P);
@@ -173,9 +190,10 @@ Json Document::run(const std::string& op, const Json& a, const Progress& p) {
       auto r = fuseScan(a["dir"].s(), o, sub(p, 0, 0.93f));
       DocState n = state();
       n.name = "Fusion";
+      report(p, 0.94f, "Auflagefläche suchen");
+      const auto b = findBasePlane(r.cloud.P, r.cloud.N, std::max(0.3f, r.voxel));
       if (a["removeBase"].b()) {
-        report(p, 0.94f, "Auflagefläche entfernen");
-        if (auto b = findBasePlane(r.cloud.P, r.cloud.N, std::max(0.3f, r.voxel))) {
+        if (b) {
           float cut = std::max(0.8f, r.voxel * 2.5f);
           PointCloud c;
           for (size_t i = 0; i < r.cloud.size(); i++) if (b->n.dot(r.cloud.P[i]) + b->d > cut) { c.P.push_back(r.cloud.P[i]); c.N.push_back(r.cloud.N[i]); if (!r.cloud.C.empty()) c.C.push_back(r.cloud.C[i]); if (!r.cloud.conf.empty()) c.conf.push_back(r.cloud.conf[i]); }
@@ -198,6 +216,9 @@ Json Document::run(const std::string& op, const Json& a, const Progress& p) {
         auto k = mm.points(3);
         if (!k.empty()) n.markers = std::make_shared<const std::vector<Vec3f>>(std::move(k));
       }
+      // Aufrecht stellen: Auflagefläche = Boden (y = 0), Objekt über dem Ursprung
+      Eigen::Affine3f level;
+      if (levelOf(a["dir"].s(), b, *n.cloud, level)) moveRest(n, level);
       commit(std::move(n));
       Json j = info(); j["voxel"] = vx; j["frames"] = frames; j["loops"] = loops; j["markers"] = cur_.markers ? cur_.markers->size() : 0;
       return j;
@@ -692,8 +713,12 @@ Json Document::doExport(const Json& a, const Progress& p) {
   o.zUp = a["zUp"].b() && n.up != 'z'; o.ascii = a["ascii"].b(); o.colors = a["colors"].b(true); o.name = a["name"].s("Scany");
   Json j = Json::object(), files = Json::array();
   if (a["what"].s("mesh") == "cloud") {
-    if (!n.cloud || n.cloud->empty()) throw Error("Keine Punktwolke vorhanden");
-    savePointCloud(path, *n.cloud, o);
+    if (n.cloud && !n.cloud->empty()) savePointCloud(path, *n.cloud, o);
+    else {   // ohne Punktwolke: Eckpunkte des Netzes
+      Mesh M = needMesh(); if (M.N.size() != M.V.size()) computeNormals(M);
+      PointCloud c; c.P = M.V; c.N = M.N; if (M.C.size() == M.V.size()) c.C = M.C;
+      savePointCloud(path, c, o);
+    }
   } else if (e == "step" || e == "stp") {
     const Mesh& M = needMesh();
     cad::Part q; if (n.part) q = *n.part; else q.mesh = M;

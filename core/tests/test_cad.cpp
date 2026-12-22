@@ -218,7 +218,7 @@ static Edit ed(double Edit::*m, double v) { Edit e; e.*m = v; return e; }
 TEST(edits) {
   for (int mode = 0; mode < 4; mode++) {      // CADFULL=1: auch korrigiert+offen und roh+geschlossen
     if (!getenv("CADFULL") && mode != 0 && mode != 3) continue;
-    bool open = mode & 1, raw = mode & 2; const Part& P = raw ? rawPart(open) : cleanPart(open); printf(" %s, %s\n", raw ? "roh" : "korrigiert", open ? "offen" : "geschlossen"); double V0 = open ? 0 : volume(P.mesh); bool cl = !open;
+    bool open = mode & 1, raw = mode & 2; const Part& P = raw ? rawPart(open) : cleanPart(open); printf(" %s, %s\n", raw ? "roh" : "korrigiert", open ? "offen" : "geschlossen"); double V0 = open ? 0 : volume(P.mesh); bool cl = !open; if (getenv("CADDUMP")) dump(P);
     auto dV = [&](const Part& p, double soll, double tol) { if (cl) CHECK_NEAR(volume(p.mesh) - V0, soll, tol); };
     double r1 = nearest(P, Type::Bore, Vec3d(-18, 6, 0))->radius; double H = 10; double vt = raw ? 30 : 1.5;   // roh: verrundete Scan-Kanten werden scharf, das ändert das Volumen etwas
     runEdit("Bohrung verschieben", P, [&](Part& p) { int id = nearest(p, Type::Bore, Vec3d(-18, 6, 0))->id; Edit e; e.move = Vec3d(2, 1.5, 0); edit(p, id, e); return id; }, [&](const Part& p, int id) { auto* f = p.find(id); CHECK(f && f->exact); if (f) { CHECK_NEAR(f->p.x(), -16, 0.02); CHECK_NEAR(f->p.y(), 7.5, 0.02); CHECK(wallError(p, id).maxErr < 1e-5); } dV(p, 0, vt); }, cl);
@@ -296,13 +296,41 @@ TEST(follow_up_edits) {
 }
 TEST(arbitrary_pose) {      // Scans liegen beliebig im Raum
   int N = getenv("CADSWEEP") ? atoi(getenv("CADSWEEP")) : 2;      // CADSWEEP=n: weitere Lagen, Rauschpegel und Auflösungen
-  for (int c = 0; c < N; c++) {
+  for (int c = getenv("CADC") ? atoi(getenv("CADC")) : 0; c < N; c++) {
     bool open = c % 2 == 0; Mesh m = plateScan(c < 2 ? 0.45 : 0.3 + 0.05 * (c % 5), c < 2 ? 0.05 : 0.02 + 0.015 * (c % 4), open, 90 + c); Eigen::Matrix3d R = (Eigen::AngleAxisd(0.7 + c, Vec3d(0.3, -0.8, 0.5).normalized())).toRotationMatrix(); Vec3d T(140, -75, 60); for (auto& v : m.V) v = (R * v.cast<double>() + T).cast<float>();
     Part p = analyze(m); if (verbose()) dump(p); int cnt[12] = {}; for (auto& f : p.features) cnt[(int)f.type]++; CHECK(cnt[(int)Type::Fillet] == 4); CHECK(cnt[(int)Type::Sphere] == 1); CHECK(cnt[(int)Type::Cone] == 1); CHECK(cnt[(int)Type::Slot] >= 1);
     const Feature* b = nullptr; for (auto& f : p.features) if (f.type == Type::Bore && std::fabs(f.radius - 3.95) < 0.03) b = &f; CHECK(b); if (!b) continue; int id = b->id; CHECK_NEAR(std::fabs(b->axis.dot(R.col(2))), 1, 1e-4);
     edit(p, id, ed(&Edit::diameter, 8)); checkMesh(p, !open); double w = wallError(p, id).maxErr; CHECK(w < 2e-5); correct(p, {}); checkMesh(p, !open); int ex = 0, n = 0; for (auto& f : p.features) if (f.type < Type::Circle && f.area > 0) { n++; ex += f.exact; } CHECK(ex == n); CHECK(p.find(id)->radius == 4);
     StepReport r = exportStep(outDir() + "/cad_test_lage" + std::to_string(c) + ".step", p, "Lage"); CHECK(r.facets == 0); CHECK(r.solid == !open); printf("  %d %s: Wandfehler %.1e, exakt %d/%d, STEP E%d Z%d K%d S%d F%d %s\n", c, open ? "offen" : "geschlossen", w, ex, n, r.planes, r.cylinders, r.cones, r.spheres, r.facets, r.note.c_str());
   }
+}
+/// Quader mit Durchgangsbohrung: A x Z Rechtecke auf der Wand (frei wählbares Seitenverhältnis), unrund, Rauschen gleichverteilt oder normal
+static Mesh blockBore(double d, double depth, double noise, bool gauss, double oval, int A, int Z, int R, int seed) {
+  Mesh m; std::mt19937 g(seed); std::normal_distribution<double> nd(0, noise); std::uniform_real_distribution<double> ud(-noise, noise); double X = std::max(10.0, 1.6 * d) , Y = std::max(8.0, 1.25 * d), H = depth / 2, r = d / 2;
+  A = (A + 3) / 4 * 4; std::map<std::array<int64_t, 3>, int> w;
+  auto P = [&](int i, int k, double z) { double a = 2 * M_PI * (i % A) / A, c = std::cos(a), s = std::sin(a), ro = r * (1 + oval * std::cos(2 * a)), t = std::min(X / std::max(1e-9, std::fabs(c)), Y / std::max(1e-9, std::fabs(s))), q = ro + (t - ro) * k / R; Vec3d v(q * c, q * s, z);
+    std::array<int64_t, 3> key{llround(v.x() * 1e5), llround(v.y() * 1e5), llround(v.z() * 1e5)}; auto it = w.emplace(key, (int)m.V.size()); if (it.second) m.V.push_back(v.cast<float>()); return it.first->second; };
+  auto quad = [&](int a, int b, int c, int e) { m.F.push_back({a, b, c}); m.F.push_back({a, c, e}); };
+  for (int i = 0; i < A; i++) {
+    for (int k = 0; k < R; k++) for (int s = 0; s < 2; s++) { double z = s ? H : -H; int a = P(i, k, z), b = P(i, k + 1, z), c = P(i + 1, k + 1, z), e = P(i + 1, k, z); if (s) quad(a, b, c, e); else quad(e, c, b, a); }
+    for (int j = 0; j < Z; j++) { double z0 = -H + depth * j / Z, z1 = -H + depth * (j + 1) / Z; quad(P(i, R, z0), P(i + 1, R, z0), P(i + 1, R, z1), P(i, R, z1)); quad(P(i + 1, 0, z0), P(i, 0, z0), P(i, 0, z1), P(i + 1, 0, z1)); } }
+  for (auto& v : m.V) for (int k = 0; k < 3; k++) v[k] += (float)(gauss ? nd(g) : ud(g));
+  return m; }
+TEST(bore_sweep) {
+  struct C { double d, depth, noise; bool gauss; double oval; int A, Z, R; }; std::vector<C> cs{{7.72, 20, 0.03, false, 0.012, 96, 16, 14}};
+  for (double d : {3.0, 5.0, 8.0, 14.0, 30.0}) for (double rel : {0.34, 0.8, 2.0}) for (double n : {0.02, 0.05, 0.08}) for (int el = 0; el < 2; el++) {
+    double L = d * rel, e = el ? std::clamp(d / 30, 0.2, 0.6) : std::clamp(d / 18, 0.3, 0.7); if (L > 30) continue;
+    cs.push_back({d, L, n, true, 0.004, std::max(24, (int)std::lround(M_PI * d / e)), std::max(3, (int)std::lround(L / (el ? 4 * e : e))), (int)std::clamp(12.0 / (el ? 2.5 * e : 1.5 * e), 6.0, 30.0)}); }
+  int bad = 0, i = 0; for (auto& c : cs) {
+    int k = i++; if (getenv("CADC") && atoi(getenv("CADC")) != k) continue; const int sd = getenv("CADSEED") ? atoi(getenv("CADSEED")) : 0; Mesh m = blockBore(c.d, c.depth, c.noise, c.gauss, c.oval, c.A, c.Z, c.R, 17 + k + 1000 * sd); std::string why; Vec3d ax = Vec3d::UnitZ();
+    if (sd) { Eigen::Matrix3d Q = Eigen::AngleAxisd(0.37 * sd + 0.11 * k, Vec3d(0.4, 0.7 - 0.1 * sd, -0.5).normalized()).toRotationMatrix(); ax = Q.col(2); for (auto& v : m.V) v = (Q * v.cast<double>() + Vec3d(50, -30, 20)).cast<float>(); }      // CADSEED=n: anderes Rauschen und gedrehte Lage
+    Part p;
+    try { p = analyze(m); const Feature* b = nullptr; for (auto& f : p.features) if (f.type == Type::Bore && (!b || f.area > b->area)) b = &f;
+      if (verbose()) dump(p);
+      if (!b) why = "keine Bohrung"; else { int id = b->id; double soll = std::ceil(c.d * 2 + 0.4) / 2, ra = b->axis.cross(ax).norm(); char t[160]; snprintf(t, sizeof t, "r %.3f Achse %.2f Grad Konf %.2f", b->radius, ra * 57.3, b->confidence); if (std::fabs(2 * b->radius - c.d) > std::max(0.05, 1.2 * c.noise) || b->coverage < 330) why = std::string("ungenau: ") + t;
+        Part q = p; edit(q, id, ed(&Edit::diameter, soll)); const Feature* f = q.find(id); double e = wallError(q, id).maxErr; if (!f || f->radius != soll / 2 || e > 1e-4) why = "Änderung ungenau"; if (!manifold(q.mesh, true)) why = "Netz offen"; int nb = 0; for (auto& x : q.features) nb += x.type == Type::Bore; if (nb != 1) why += " mehrere Bohrungen"; } } catch (const std::exception& e) { why = e.what(); }
+    if (!why.empty()) { bad++; printf("  Fall %d: d %.2f Tiefe %.1f Rauschen %.2f A %d Z %d R %d (%zu Dreiecke): %s\n", k, c.d, c.depth, c.noise, c.A, c.Z, c.R, m.F.size(), why.c_str()); } }
+  printf("  %d von %zu Fällen in Ordnung\n", i - bad, cs.size()); CHECK(bad == 0);
 }
 TEST(large_mesh_timing) {        // nur auf Wunsch (CADBIG=Kantenlänge), Erzeugung des Netzes dauert länger
   const char* b = getenv("CADBIG"); if (!b) return; Part p; Mesh m = plateScan(atof(b), 0.03, true, 7); auto t0 = std::chrono::steady_clock::now(); std::clock_t c0 = std::clock(); float lastP = -1;

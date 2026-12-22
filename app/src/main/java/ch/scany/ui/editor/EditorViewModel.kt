@@ -67,6 +67,8 @@ class EditorViewModel(app: Application, val projectId: String, startItemId: Stri
     internal val sync = ViewerSync(this)
 
     @Volatile private var job: Job? = null
+    /** Für Tests: läuft gerade ein Vorgang? */
+    internal val isWorking: Boolean get() = job?.isActive == true
     @Volatile private var jobQuick = false
     @Volatile private var cancelRequested = false
     private val dirty = ConcurrentHashMap.newKeySet<String>()

@@ -445,7 +445,10 @@ void Viewer::render(int w, int h, bool shot) {      // mu_ gehalten
   for (auto& q : late) {
     if (st_.mode == "xray") drawMesh(gpu(q.second, q.second.mesh, true), q.first->pose, st_, "xray", Vec3f(0.6f, 0.8f, 1), 1, q.second.part);
     if (st_.original == 1 && q.first->active && q.second.original && q.second.original != q.second.mesh) {
-      glDepthMask(GL_FALSE); drawMesh(gpu(q.second, q.second.original, false), q.first->pose, st_, "shaded", Vec3f(0.98f, 0.62f, 0.25f), 0.42f, nullptr); glDepthMask(GL_TRUE);
+      // leicht nach hinten versetzt: sichtbar nur, wo das Original wirklich vorsteht
+      glDepthMask(GL_FALSE); glEnable(GL_POLYGON_OFFSET_FILL); glPolygonOffset(2, 8);
+      drawMesh(gpu(q.second, q.second.original, false), q.first->pose, st_, "shaded", Vec3f(0.98f, 0.62f, 0.25f), 0.5f, nullptr);
+      glDisable(GL_POLYGON_OFFSET_FILL); glDepthMask(GL_TRUE);
     }
   }
   if (shot) return;

@@ -43,9 +43,12 @@ void adjustParameters(Part& part, const CorrectOptions& o) {
     if (!sel.count(f->id) || f->exact) { ref.push_back(f); continue; }
     Vec3d d = f->axis, n = d; bool par = false;
     // kleine Flächen haben unsichere Richtungen -> Winkeltoleranz passend erweitern (Reststreuung wird unten geprüft)
-    double ext = f->type == Type::Plane ? std::sqrt(std::max(f->area, 1e-6)) : std::max(f->length, 1e-3), Tf = T * (1 + 4 * part.tolerance / ext) * (f->type != Type::Plane && f->coverage < 200 ? 1.5 : 1.0); Tf = std::min(Tf, std::max(T, rad(5)));
+    double ext = f->type == Type::Plane ? std::sqrt(std::max(f->area, 1e-6)) : std::max(f->length, 1e-3), Tf = T * (1 + 4 * part.tolerance / ext) * (f->type != Type::Plane && f->coverage < 210 ? 2.0 : 1.0); // Wände neben tangentialen Teilzylindern (Langloch) werden von deren Randzone leicht verdreht
+    if (f->type == Type::Plane) for (int nb : f->neighbors) if (const Feature* g = part.find(nb)) if ((g->type == Type::Bore || g->type == Type::Shaft) && g->coverage < 210 && std::fabs(g->axis.dot(d)) < 0.1) { Tf *= 1.5; break; }
+    Tf = std::min(Tf, std::max(T, rad(5)));
     double best = std::cos(Tf);
-    for (Feature* r : ref) { double c = d.dot(r->axis); if (std::fabs(c) > best) { best = std::fabs(c); n = c > 0 ? r->axis : Vec3d(-r->axis); par = true; } }
+    // zuverlässigster Bezug zuerst (exakte, dann große ebene Flächen), nicht der zufällig ähnlichste
+    for (Feature* r : ref) { double c = d.dot(r->axis); if (std::fabs(c) > best) { n = c > 0 ? r->axis : Vec3d(-r->axis); par = true; break; } }
     if (!par) {
       const Feature* r1 = nullptr;
       for (Feature* r : ref) if (std::fabs(d.dot(r->axis)) < std::sin(Tf)) {

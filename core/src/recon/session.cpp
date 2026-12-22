@@ -559,7 +559,6 @@ void ScannerSession::track(TrackFrame& tf, const ImageF& zl, const RigModel& liv
     good = relocalise(tf, mk, t, r);
     if (good) { LOGI("scan", "Position wiedergefunden (Fitness %.2f, Überlappung %.2f)", r.fitness, r.overlap); goodRun_ = 0; needReloc_ = false; tPrev_ = 0; }
   }
-  if (getenv("SCANY_TRACE")) fprintf(stderr, "t=%.2f conv %d fit %.2f ov %.2f rmse %.2f weak %.4f hits %d\n", t, r.converged, r.fitness, r.overlap, r.rmse, r.weakest, mv_.hits);
   if (good) {
     double dt = std::max(0.01, t - tPose_);
     bool cont = tr_ != Track::Lost && goodRun_ > 0;

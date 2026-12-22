@@ -35,7 +35,7 @@ void main() {
   if (back) b = mix(b * 0.45, vec3(0.42, 0.30, 0.26), 0.55);
   vec3 L1 = normalize(vec3(0.38, 0.62, 0.72)), L2 = normalize(vec3(-0.75, 0.05, 0.55)), L3 = normalize(vec3(0.1, -0.8, 0.3));
   float d1 = max(dot(N, L1), 0.0), d2 = max(dot(N, L2), 0.0), d3 = max(dot(N, L3), 0.0), nv = max(dot(N, view), 0.0);
-  float dif = 0.26 + 0.62 * d1 + 0.24 * d2 + 0.10 * d3;
+  float dif = 0.30 + 0.58 * d1 + 0.32 * d2 + 0.14 * d3;
   vec3 c = b * mix(1.0, dif * 1.05, lit);
   float sp = pow(max(dot(N, normalize(L1 + view)), 0.0), 42.0) * 0.22 * lit;
   float rim = pow(1.0 - nv, 3.0) * 0.16 * lit;

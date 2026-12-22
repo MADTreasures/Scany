@@ -19,7 +19,8 @@ android {
         targetSdk = 36
         versionCode = 1
         versionName = "1.0.0"
-        ndk { abiFilters += listOf("arm64-v8a") }
+        // -PscanyAbi=x86_64: nur für den Android-Emulator auf dem PC
+        ndk { abiFilters += providers.gradleProperty("scanyAbi").orElse("arm64-v8a").get() }
         externalNativeBuild {
             cmake {
                 arguments += listOf("-DANDROID_STL=c++_static", "-DCMAKE_BUILD_TYPE=Release")
@@ -66,6 +67,7 @@ android {
                 t.maxHeapSize = "1536m"
                 // Optionaler Spiegel für die Robolectric-Jars (-ProbolectricRepo=… oder ~/.gradle/gradle.properties)
                 providers.gradleProperty("robolectricRepo").orNull?.let { t.systemProperty("robolectric.dependency.repo.url", it) }
+                System.getenv("SCANY_HOST_LIB")?.let { t.systemProperty("java.library.path", it) }
                 t.systemProperty("robolectric.graphicsMode", "NATIVE")
                 t.systemProperty("robolectric.pixelCopyRenderMode", "hardware")
             }

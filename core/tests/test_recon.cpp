@@ -212,4 +212,6 @@ TEST(lost_and_found_rewind_reconnect) {
   CHECK(access((dir + "/frames.bin").c_str(), F_OK) != 0);
   CHECK(system(("rm -rf " + dir).c_str()) == 0);
 }
+#ifndef SCANY_NO_MAIN
 TEST_MAIN()
+#endif
