@@ -22,6 +22,8 @@ struct DocState {
   PartPtr part;         // erkannte Merkmale; part->mesh ist dasselbe Netz wie mesh
   SelPtr sel;           // je Dreieck (Netz) bzw. je Punkt (nur Wolke)
   std::shared_ptr<const std::vector<float>> dev;   // Abweichung je Eckpunkt
+  std::shared_ptr<const std::vector<Vec3f>> markers;   // Klebemarker des Scans (Dokumentkoordinaten)
+  Eigen::Affine3f fromScan = Eigen::Affine3f::Identity();   // Dokument <- Scan (für die Textur nach Lageänderungen)
   char up = 'y';
   std::string name;     // Bezeichnung der Operation, die zu diesem Stand führte
 };
@@ -67,6 +69,6 @@ class Document {
 
 Json docAlign(Document& src, Document& dst, const Json& a, const Progress& p);
 std::unique_ptr<Document> docMerge(const std::vector<Document*>& docs, const Json& a, const Progress& p);
-/// Textur aus den Schlüsselbildern eines Scans (Lage: Netz im Scan-Koordinatensystem).
-void textureFromScan(Mesh& m, const std::string& dir, int size, bool correction, const Progress& p);
+/// Textur aus den Schlüsselbildern eines Scans ; fromScan: Lage des Netzes gegenüber dem Scan.
+void textureFromScan(Mesh& m, const Eigen::Affine3f& fromScan, const std::string& dir, int size, bool correction, const Progress& p);
 }  // namespace scany

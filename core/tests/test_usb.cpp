@@ -70,15 +70,15 @@ TEST(streams_deliver_exact_frames) {
   p.ir = UvcStream::choose(o->desc().vss[1], {Fmt::Grey}, 1280, 800, 30);
   p.color = UvcStream::choose(o->desc().vss[2], {Fmt::Mjpg}, 1280, 720, 30);
   CHECK(p.depth.fmt == Fmt::Y14);
-  double last = 0;
+  uint32_t last = 0;
   o->start(p, [&](StreamId s, FramePtr f) {
     cnt[(int)s]++;
     if (s == StreamId::Depth) {
       uint8_t n = (uint8_t)((f->data[0]) * 183);  // 7^-1 mod 256 = 183
       auto e = y14Frame(n);
       if (f->size != e.size() || memcmp(e.data(), f->data.data(), e.size())) wrong++;
-      if (last && std::fabs(f->t - last - 1 / 30.) > 1e-3) wrong++;   // Zeitstempel aus der Geräteuhr
-      last = f->t;
+      if (last && f->pts - last != 33333) wrong++;      // Geräteuhr; f->t darf sich anfangs mit der Ankunftszeit einpendeln
+      last = f->pts;
     }
     if (s == StreamId::Ir && (f->size != 1280 * 800 || f->data[77] != f->data[1023999])) wrong++;
   });

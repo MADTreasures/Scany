@@ -440,9 +440,8 @@ void hollow(Mesh& m, float wall, float drain, const Progress& p) {
   const double boxVol = (double)(in.hi - in.lo).x() * (in.hi - in.lo).y() * (in.hi - in.lo).z();
   h = std::clamp((float)std::cbrt(boxVol / 2.5e6), h, 0.9f * wall);
   auto mem = [&](float e) {
-    double b = 16;
-    for (int k = 0; k < 3; k++) b *= std::exp2(std::floor(std::log2((in.hi - in.lo)[k] / e + 3)) + 1);
-    return b;
+    const Vec3f n = (in.hi - in.lo) / e + Vec3f::Constant(3);  // y und z werden intern auf Zweierpotenzen aufgerundet
+    return 16.0 * n.x() * std::exp2(std::floor(std::log2(n.y())) + 1) * std::exp2(std::floor(std::log2(n.z())) + 1);
   };
   while (mem(h) > 300e6) h *= 1.05f;
   if (h > 1.1f * wall) throw Error("Aushöhlen: Das Objekt ist für diese Wandstärke zu groß. Bitte mindestens " + num(std::ceil(h * 10) / 10, 1) + " mm wählen.");

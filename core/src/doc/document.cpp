@@ -17,6 +17,8 @@
 #include "io/mesh_io.h"
 #include "recon/fusion.h"
 #include "recon/scan_store.h"
+#include "reg/marker_match.h"
+#include "sensor/markers.h"
 #include "reg/registration.h"
 
 namespace scany {
@@ -42,6 +44,14 @@ void maskByCloud(Mesh& m, const PointCloud& c, float dist) {
   size_t n = 0;
   for (size_t f = 0; f < m.F.size(); f++) n += del[f] = far[m.F[f][0]] && far[m.F[f][1]] && far[m.F[f][2]];
   if (n) removeFaces(m, del);
+}
+/// Lageänderung für alles, was das Dokument ausser dem Netz noch hält.
+void moveRest(DocState& n, const Eigen::Affine3f& T) {
+  if (n.cloud) { PointCloud c = *n.cloud; transform(c, T); n.cloud = std::make_shared<const PointCloud>(std::move(c)); }
+  if (n.raw) { Mesh m = *n.raw; transform(m, T); m.N.clear(); n.raw = meshPtr(std::move(m)); }
+  if (n.original) { Mesh m = *n.original; transform(m, T); m.N.clear(); n.original = meshPtr(std::move(m)); }
+  if (n.markers) { auto k = *n.markers; for (auto& v : k) v = T * v; n.markers = std::make_shared<const std::vector<Vec3f>>(std::move(k)); }
+  n.fromScan = T * n.fromScan;
 }
 float spacingOf(const PointCloud& c) {
   if (c.size() < 10) return 1;
@@ -182,9 +192,15 @@ Json Document::run(const std::string& op, const Json& a, const Progress& p) {
       if (r.mesh.N.size() != r.mesh.V.size()) computeNormals(r.mesh);
       n.cloud = std::make_shared<const PointCloud>(std::move(r.cloud));
       n.raw = std::make_shared<const Mesh>(std::move(r.mesh));
-      n.mesh.reset(); n.part.reset(); n.sel.reset(); n.dev.reset(); n.original.reset();
+      n.mesh.reset(); n.part.reset(); n.sel.reset(); n.dev.reset(); n.original.reset(); n.markers.reset(); n.fromScan.setIdentity(); n.up = 'y';
+      {
+        ScanReader rd(a["dir"].s());      // optimierte Lagen
+        MarkerMap mm; for (auto& k : rd.frames) if (!k.markers.empty()) mm.update(k.markers, k.pose);
+        auto k = mm.points(3);
+        if (!k.empty()) n.markers = std::make_shared<const std::vector<Vec3f>>(std::move(k));
+      }
       commit(std::move(n));
-      Json j = info(); j["voxel"] = vx; j["frames"] = frames; j["loops"] = loops;
+      Json j = info(); j["voxel"] = vx; j["frames"] = frames; j["loops"] = loops; j["markers"] = cur_.markers ? cur_.markers->size() : 0;
       return j;
     }
     if (op.rfind("cloud.", 0) == 0) return doCloud(op, a, p);
@@ -231,7 +247,7 @@ Json Document::doCloud(const std::string& op, const Json& a, const Progress& p) 
   return j;
 }
 
-void textureFromScan(Mesh& m, const std::string& dir, int size, bool correction, const Progress& p) {
+void textureFromScan(Mesh& M, const Eigen::Affine3f& fromScan, const std::string& dir, int size, bool correction, const Progress& p) {
   ScanReader rd(dir);
   if (!rd.rig.hasColor) throw Error("Dieser Scan wurde ohne Farbe aufgenommen");
   // Farbkamera als entzerrte Lochkamera; höchstens 90 Ansichten, die schärfsten je Abschnitt
@@ -263,7 +279,12 @@ void textureFromScan(Mesh& m, const std::string& dir, int size, bool correction,
     return out;
   };
   TextureOptions o; o.maxSize = std::clamp(size, 1024, 8192); o.colorCorrection = correction;
+  if (fromScan.isApprox(Eigen::Affine3f::Identity())) { textureMesh(M, views, load, o, p); return; }
+  Mesh m = M;                         // im Koordinatensystem des Scans texturieren, Ergebnis übernehmen
+  transform(m, fromScan.inverse()); computeNormals(m);
   textureMesh(m, views, load, o, p);
+  M.UV = std::move(m.UV); M.texture = std::move(m.texture);
+  if (m.C.size() == M.V.size()) M.C = std::move(m.C);
 }
 
 Json Document::doMesh(const std::string& op, const Json& a, const Progress& p) {
@@ -279,9 +300,7 @@ Json Document::doMesh(const std::string& op, const Json& a, const Progress& p) {
   if (op == "transform") {
     auto T = affine(a["matrix"]);
     if (n.mesh) { Mesh m = *n.mesh; transform(m, T); m.tag.clear(); computeNormals(m); n.mesh = meshPtr(std::move(m)); }
-    if (n.cloud) { PointCloud c = *n.cloud; transform(c, T); n.cloud = std::make_shared<const PointCloud>(std::move(c)); }
-    if (n.raw) { Mesh m = *n.raw; transform(m, T); n.raw = meshPtr(std::move(m)); }
-    if (n.original) { Mesh m = *n.original; transform(m, T); n.original = meshPtr(std::move(m)); }
+    moveRest(n, T);
     n.part.reset(); n.dev.reset(); n.name = "Lage ändern";
     commit(n);
     return info();
@@ -333,7 +352,7 @@ Json Document::doMesh(const std::string& op, const Json& a, const Progress& p) {
     std::string dir = a["dir"].s();
     bool tex = false;
     if (!dir.empty()) {
-      try { textureFromScan(m, dir, q == 2 ? 8192 : 4096, true, stage(p, 0.75f, 0.98f, "Textur erzeugen")); tex = true; }
+      try { textureFromScan(m, n.fromScan, dir, q == 2 ? 8192 : 4096, true, stage(p, 0.75f, 0.98f, "Textur erzeugen")); tex = true; }
       catch (const Error& e) { LOGW("doc", "Textur: %s", e.what()); }
     }
     n.cloud = std::make_shared<const PointCloud>(std::move(c));
@@ -437,7 +456,7 @@ Json Document::doMesh(const std::string& op, const Json& a, const Progress& p) {
     cutPlane(m, v / l, a["d"].f() / l, a["cap"].b(true));
     return done(std::move(m), "Schneiden");
   }
-  if (op == "texture.build") { textureFromScan(m, a["dir"].s(), a["size"].i(4096), a["correction"].b(true), p); return done(std::move(m), "Textur erzeugen"); }
+  if (op == "texture.build") { textureFromScan(m, n.fromScan, a["dir"].s(), a["size"].i(4096), a["correction"].b(true), p); return done(std::move(m), "Textur erzeugen"); }
   throw Error("Unbekannte Operation: " + op);
 }
 
@@ -613,7 +632,7 @@ Json Document::doPrint(const std::string& op, const Json& a, const Progress& p) 
   auto done = [&](Mesh m, const Eigen::Affine3f* T, const char* name) {
     if (m.empty()) throw Error("Es bliebe nichts übrig");
     m.tag.clear(); computeNormals(m);
-    if (T) { if (n.original) { Mesh o = *n.original; transform(o, *T); n.original = meshPtr(std::move(o)); } if (n.cloud) { PointCloud c = *n.cloud; transform(c, *T); n.cloud = std::make_shared<const PointCloud>(std::move(c)); } if (n.raw) { Mesh o = *n.raw; transform(o, *T); n.raw = meshPtr(std::move(o)); } }
+    if (T) moveRest(n, *T);
     n.mesh = meshPtr(std::move(m)); n.part.reset(); n.sel.reset(); n.dev.reset(); n.name = name;
     commit(n);
     return info();
@@ -660,10 +679,7 @@ Json Document::doPrint(const std::string& op, const Json& a, const Progress& p) 
     float f = a["factor"].f(1); Vec3f s(a["x"].f(f), a["y"].f(f), a["z"].f(f));
     if (!(s.minCoeff() > 1e-4f && s.maxCoeff() < 1e4f)) throw Error("Ungültiger Massstab");
     Eigen::Affine3f T(Eigen::Scaling(s)); Mesh m = M; transform(m, T);
-    if (n.cloud) { PointCloud c = *n.cloud; for (auto& v : c.P) v = v.cwiseProduct(s); n.cloud = std::make_shared<const PointCloud>(std::move(c)); }
-    if (n.original) { Mesh o = *n.original; for (auto& v : o.V) v = v.cwiseProduct(s); o.N.clear(); n.original = meshPtr(std::move(o)); }
-    if (n.raw) { Mesh o = *n.raw; for (auto& v : o.V) v = v.cwiseProduct(s); o.N.clear(); n.raw = meshPtr(std::move(o)); }
-    return done(std::move(m), nullptr, "Skalieren");
+    return done(std::move(m), &T, "Skalieren");
   }
   throw Error("Unbekannte Operation: " + op);
 }
@@ -722,9 +738,10 @@ void Document::save(const std::string& path, const Progress& p) const {
   if (!o.f) throw Error("Datei kann nicht geschrieben werden");
   gzbuffer(o.f, 1 << 18);
   o.raw("SCANY1\n", 7);
-  Json h = Json::object(); h["up"] = std::string(1, n.up); h["name"] = n.name;
+  Json h = Json::object(); h["up"] = std::string(1, n.up); h["name"] = n.name; h["fromScan"] = mat(n.fromScan.matrix());
   if (n.part) { h["cad"] = cadJson(n); }
   o.str("HEAD", h.dump());
+  if (n.markers) o.vec("MRK ", *n.markers);
   if (n.cloud) { o.str("CLD{", ""); o.vec("P   ", n.cloud->P); o.vec("N   ", n.cloud->N); o.vec("C   ", n.cloud->C); o.vec("CONF", n.cloud->conf); o.str("}   ", ""); }
   report(p, 0.3f, "Speichern");
   if (n.mesh) { o.str("CUR ", ""); putMesh(o, *n.mesh); }
@@ -755,7 +772,8 @@ DocState Document::load(const std::string& path, const Progress& p) const {
     std::string b(len, 0); if (len) rd(b.data(), len);
     std::string tag(t);
     if (tag == "END ") break;
-    if (tag == "HEAD") { Json h = Json::parse(b); n.up = h["up"].s("y") == "z" ? 'z' : 'y'; n.name = h["name"].s(); cadj = h["cad"]; }
+    if (tag == "HEAD") { Json h = Json::parse(b); n.up = h["up"].s("y") == "z" ? 'z' : 'y'; n.name = h["name"].s(); cadj = h["cad"]; if (h["fromScan"].size() == 16) n.fromScan = affine(h["fromScan"]); }
+    else if (tag == "MRK ") { std::vector<Vec3f> k; take(k, b); n.markers = std::make_shared<const std::vector<Vec3f>>(std::move(k)); }
     else if (tag == "CLD{") { inCloud = true; pc = {}; }
     else if (tag == "MSH{") { inMesh = true; m = {}; }
     else if (tag == "CUR " || tag == "ORG " || tag == "RAW ") target = tag;
@@ -812,6 +830,15 @@ Json docAlign(Document& A, Document& B, const Json& a, const Progress& p) {
     for (auto& e : a["dst"].items()) d.push_back(v3(e));
     if (s.size() < 3 || s.size() != d.size()) throw Error("Es braucht mindestens drei Punktpaare");
   }
+  Pose fromMarkers = Pose::Identity();
+  if (mode == "markers") {
+    auto ma = A.state().markers, mb = B.state().markers;
+    if (!ma || !mb || ma->size() < 3 || mb->size() < 3) throw Error("Auf mindestens einem Scan wurden weniger als drei Klebemarker erkannt. Bitte „Auto“ oder „Punkte“ verwenden.");
+    auto q = matchMarkers(*ma, *mb);
+    if (!q.ok) throw Error("Die beiden Scans haben keine drei gemeinsamen Marker. Bitte „Auto“ oder „Punkte“ verwenden.");
+    if (q.ambiguous) throw Error("Die Marker passen in mehreren Lagen gleich gut (zu regelmässig geklebt oder zu wenige gemeinsame). Bitte „Punkte“ verwenden.");
+    fromMarkers = q.T; r = q;
+  }
   report(p, 0.02f, "Oberflächen vorbereiten");
   PointCloud src = cloudOf(A.state(), 120000), dst = cloudOf(B.state(), 250000);
   float maxDist = a["maxDist"].f(0);
@@ -822,6 +849,11 @@ Json docAlign(Document& A, Document& B, const Json& a, const Progress& p) {
     if (!r.ok) throw Error("Die Punktpaare passen nicht zusammen (liegen sie auf einer Linie?)");
     RegResult f = icp(src, dst, r.T, o, sub(p, 0.1f, 1));
     if (f.ok) r = f; else { r.fitness = f.fitness; r.rmse = f.rmse; }
+  } else if (mode == "markers") {
+    o.maxDist = std::max(1.f, spacingOf(dst) * 5);
+    RegResult f = icp(src, dst, fromMarkers, o, sub(p, 0.1f, 1));
+    // Feinausrichtung nur übernehmen, wenn sie bei den Markern bleibt
+    if (f.ok && (f.T.translation() - fromMarkers.translation()).norm() < 3 && Eigen::AngleAxisf(f.T.linear().transpose() * fromMarkers.linear()).angle() < 0.05f) r.T = f.T;
   } else if (mode == "icp") {
     Pose init = Pose::Identity(); if (a["init"].size() == 16) init = poseFromJson(a["init"]);
     r = icp(src, dst, init, o, sub(p, 0.1f, 1));

@@ -175,7 +175,12 @@ static bool exactSurroundings(Part& w, const std::set<int>& ch) {
   if (retryDepth) return false;
   CorrectOptions o; std::set<int> s = ch; for (int k = 0; k < 2; k++) { std::set<int> a = s; for (auto& f : w.features) if (isSurface(f)) for (int n : f.neighbors) if (a.count(n)) { s.insert(f.id); break; } }
   bool any = false; for (int i : s) if (const Feature* f = w.find(i)) if (isSurface(*f)) { o.only.push_back(i); any |= !f->exact; }
-  if (!any) return false; try { correct(w, o); return true; } catch (const Error&) { return false; } }
+  if (!any) return false;
+  // erst nur örtlich; bleibt dabei eine Fläche unvollständig, das ganze Teil korrigieren
+  for (int k = 0; k < 2; k++) { Part q = w; try { if (k) o.only.clear(); correct(q, o); } catch (const Error&) { continue; }
+    if (!k && std::any_of(o.only.begin(), o.only.end(), [&](int i) { const Feature* f = q.find(i); return !f || !f->exact; })) continue;
+    w = std::move(q); return true; }
+  return false; }
 
 void edit(Part& part, int id, const Edit& e, const Progress& prog) {
   checkPart(part); Part w = part; Feature f0 = need(w, id); report(prog, 0.02f, "Änderung vorbereiten");

@@ -217,13 +217,18 @@ Mat4 Viewer::projM(const Camera& c, float asp, float r) const {
   else { P(0, 0) = 1 / (t * asp); P(1, 1) = 1 / t; P(2, 2) = -(f + n) / (f - n); P(2, 3) = -2 * f * n / (f - n); P(3, 2) = -1; }
   return P;
 }
+BBox Viewer::boxOf(const std::shared_ptr<const void>& key, const std::vector<Vec3f>& P) const {
+  for (auto i = boxes_.begin(); i != boxes_.end();) { if (i->key.expired()) i = boxes_.erase(i); else { if (i->p == key.get()) return i->b; ++i; } }
+  boxes_.push_back({key, key.get(), bboxOf(P)});
+  return boxes_.back().b;
+}
 BBox Viewer::bounds() const {
   BBox b;
   for (auto& it : items_) {
     if (!it.visible || !it.doc) continue;
     DocState s = it.doc->state();
     BBox o;
-    if (s.mesh && !(st_.points && s.cloud)) o = bboxOf(s.mesh->V); else if (s.cloud) o = bboxOf(s.cloud->P);
+    if (s.mesh && !(st_.points && s.cloud)) o = boxOf(s.mesh, s.mesh->V); else if (s.cloud) o = boxOf(s.cloud, s.cloud->P);
     if (!o.valid()) continue;
     for (int k = 0; k < 8; k++) b.add(it.pose * Vec3f(k & 1 ? o.hi.x() : o.lo.x(), k & 2 ? o.hi.y() : o.lo.y(), k & 4 ? o.hi.z() : o.lo.z()));
   }

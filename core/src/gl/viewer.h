@@ -52,12 +52,15 @@ class Viewer {
   Eigen::Matrix4f projM(const Camera& c, float aspect, float r) const;
   void ray(float x, float y, Vec3f& o, Vec3f& d) const;
   BBox bounds() const;
+  BBox boxOf(const std::shared_ptr<const void>& key, const std::vector<Vec3f>& P) const;   // zwischengespeichert
   char upAxis() const;
   void animateTo(const Camera& c, float sec);
   Json pick(float x, float y, bool original);
   Json select(const Json& a);
 
   mutable std::mutex mu_;
+  struct BoxEntry { std::weak_ptr<const void> key; const void* p; BBox b; };
+  mutable std::vector<BoxEntry> boxes_;
   int w_ = 1, h_ = 1;
   Camera cam_, from_, to_;
   double animT0_ = 0, animDur_ = 0;

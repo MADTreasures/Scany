@@ -442,13 +442,22 @@ Part analyze(const Mesh& in, const AnalyzeOptions& o, const Progress& prog) {
     std::function<int(int)> fd = [&](int x) { while (root[x] != x) x = root[x] = root[root[x]]; return x; };
     for (auto [a, b] : adj) {
       int ra = fd(a), rb = fd(b);
-      if (ra == rb || regs[ra].k != regs[rb].k || (regs[ra].k != SK::Plane && regs[ra].concave != regs[rb].concave)) continue;
+      if (ra == rb || (regs[ra].k != SK::Plane && regs[ra].concave != regs[rb].concave)) continue;
       const Surf &sa = regs[ra], &sb = regs[rb];
+      auto rmsOf = [](const FitPts& p, const Surf& s) { double e = 0; for (auto& x : p.x) { double d = s.dist(x); e += d * d; } return std::sqrt(e / std::max<size_t>(1, p.x.size())); };
+      if (sa.k != sb.k) {     // Teilstück, das nur zufällig als andere Form angenähert wurde (z. B. Kegel auf einer Kugelkappe)
+        if (sa.k == SK::Plane || sb.k == SK::Plane) continue;
+        FitPts pa = regionPoints(part.mesh, S.t, S.lab, ra, true, 2000), pb = regionPoints(part.mesh, S.t, S.lab, rb, true, 2000); double ea = rmsOf(pa, sa), eb = rmsOf(pb, sb);
+        bool af = (int)sa.k < (int)sb.k; Surf s = af ? sa : sb; double r = 0; const FitPts& own = af ? pa : pb; if (own.x.size() < 20) continue;
+        FitPts pj = pa; pj.x.insert(pj.x.end(), pb.x.begin(), pb.x.end()); pj.n.insert(pj.n.end(), pb.n.begin(), pb.n.end()); pj.w.insert(pj.w.end(), pb.w.begin(), pb.w.end());
+        if (getenv("CADD")) { Surf q = s; bool k = refine(pj, q, &r); printf("MERGE %d(%d,%zu) %d(%d,%zu) ea %.4f eb %.4f ref %d -> %.4f %.4f\n", ra, (int)sa.k, pa.x.size(), rb, (int)sb.k, pb.x.size(), ea, eb, k, rmsOf(pa, q), rmsOf(pb, q)); }
+        if (!refine(pj, s, &r) || rmsOf(pa, s) > 1.1 * ea + 0.04 * tol || rmsOf(pb, s) > 1.1 * eb + 0.04 * tol) continue;
+        root[rb] = ra; regs[ra] = s; for (auto& l : S.lab) if (l == rb) l = ra;
+        continue; }
       if (sa.k != SK::Sphere && std::fabs(sa.n.dot(sb.n)) < std::cos(rad(8))) continue;
       if (sa.k == SK::Plane && sa.n.dot(sb.n) < 0) continue;
       if (sa.k != SK::Plane && std::fabs(sa.r - sb.r) > std::max(3 * tol, 0.15 * sa.r) && sa.k != SK::Cone) continue;
       FitPts pa = regionPoints(part.mesh, S.t, S.lab, ra, true, 2000), pb = regionPoints(part.mesh, S.t, S.lab, rb, true, 2000);
-      auto rmsOf = [](const FitPts& p, const Surf& s) { double e = 0; for (auto& x : p.x) { double d = s.dist(x); e += d * d; } return std::sqrt(e / std::max<size_t>(1, p.x.size())); };
       double ea = rmsOf(pa, sa), eb = rmsOf(pb, sb);
       FitPts pj = pa; pj.x.insert(pj.x.end(), pb.x.begin(), pb.x.end()); pj.n.insert(pj.n.end(), pb.n.begin(), pb.n.end()); pj.w.insert(pj.w.end(), pb.w.begin(), pb.w.end());
       Surf s = pa.x.size() > pb.x.size() ? sa : sb; double r = 0;
@@ -506,7 +515,9 @@ Part analyze(const Mesh& in, const AnalyzeOptions& o, const Progress& prog) {
     f.confidence = (float)std::clamp(f.confidence * qr * std::sqrt(qs) * qc, 0.02, 1.0);
   }
   // Unsichere Teilflächen (meist Freiform, stückweise angenähert) wieder als Freiform führen
-  std::set<int> drop; for (auto& f : part.features) if (isSurface(f)) { double lim = f.type == Type::Sphere && f.coverage < 20 ? 0.75 : (f.type == Type::Cone && f.coverage < 200) ? 0.65 : 0.5; if (f.confidence < lim) drop.insert(f.id); }
+  std::set<int> drop; for (auto& f : part.features) if (isSurface(f)) { double lim = f.type == Type::Sphere && f.coverage < 20 ? 0.75 : (f.type == Type::Cone && f.coverage < 200) ? 0.65 : 0.5; if (f.confidence < lim) drop.insert(f.id);
+    // schmale Verrundungsstreifen (Scan-Kanten) sind Übergang, keine eigene Fläche
+    if ((f.type == Type::Fillet || f.type == Type::Bore || f.type == Type::Shaft) && f.coverage < 200 && f.radius * rad(f.coverage) < 1.2) drop.insert(f.id); }
   if (!drop.empty()) {
     for (auto& f : part.features) if (f.type == Type::Fillet && (drop.count(f.a) || drop.count(f.b))) drop.insert(f.id);
     for (int& l : part.mesh.tag) if (l >= 0 && drop.count(l)) l = -1;

@@ -3,6 +3,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <unistd.h>
 #include "geom/mesh_ops.h"
 #include "io/mesh_io.h"
 using namespace scany;
@@ -12,7 +13,7 @@ namespace {
 std::string dir() {
   static std::string d = [] {
     const char* e = std::getenv("SCANY_IO_DIR");
-    std::string s = e ? e : (fs::temp_directory_path() / "scany_test_io").string();
+    std::string s = e ? e : (fs::temp_directory_path() / ("scany_test_io_" + std::to_string(::getpid()))).string();
     fs::create_directories(s);
     return s + "/";
   }();
@@ -242,5 +243,6 @@ TEST(speed) {
     CHECK(r.F.size() == m.F.size());
     fs::remove(dir() + "big." + e);
   }
+  if (!std::getenv("SCANY_IO_DIR")) fs::remove_all(dir());  // letzter Test räumt auf
 }
 TEST_MAIN()

@@ -137,7 +137,7 @@ static int badTriangles(const Mesh& m, double minArea = 1e-7) { int n = 0; for (
 static int flipped(const Part& p, bool exactOnly = true) {
   int n = 0; for (size_t i = 0; i < p.mesh.F.size(); i++) { const Feature* f = p.find(p.mesh.tag[i]); if (!f || (exactOnly && !f->exact)) continue; auto& t = p.mesh.F[i]; Vec3d a = p.mesh.V[t[0]].cast<double>(), b = p.mesh.V[t[1]].cast<double>(), c = p.mesh.V[t[2]].cast<double>(), nn = (b - a).cross(c - a).normalized(), g = (a + b + c) / 3, s;
     if (f->type == Type::Plane) s = f->axis; else { Vec3d d = g - f->p; if (f->type != Type::Sphere) d -= f->axis * d.dot(f->axis); s = d.normalized() * (f->concave ? -1 : 1); }
-    if (nn.dot(s) < 0.3) { n++; if (verbose()) printf("   umgeklappt: Merkmal %d Typ %d bei (%.3f %.3f %.3f) Flaeche %.2e n %.2f\n", f->id, (int)f->type, g.x(), g.y(), g.z(), 0.5 * (b - a).cross(c - a).norm(), nn.dot(s)); } } return n; }
+    if (nn.dot(s) < 0.3) { n++; if (verbose() && n < 6) printf("   umgeklappt: Merkmal %d Typ %d bei (%.3f %.3f %.3f) Flaeche %.2e n %.2f\n", f->id, (int)f->type, g.x(), g.y(), g.z(), 0.5 * (b - a).cross(c - a).norm(), nn.dot(s)); } } return n; }
 static double volume(const Mesh& m) { double v = 0; for (auto& f : m.F) v += m.V[f[0]].cast<double>().dot(m.V[f[1]].cast<double>().cross(m.V[f[2]].cast<double>())) / 6; return v; }
 static void checkMesh(const Part& p, bool closed) { CHECK(manifold(p.mesh, closed)); CHECK(badTriangles(p.mesh) == 0); CHECK(flipped(p) == 0); CHECK(p.mesh.tag.size() == p.mesh.F.size()); std::set<int> t(p.mesh.tag.begin(), p.mesh.tag.end()); for (int i : t) CHECK(i == -1 || p.find(i)); }
 /// Größte Bewegung der Oberfläche außerhalb eines Umkreises um die Bohrung: jeder neue Punkt muss nahe an einem alten liegen
@@ -164,7 +164,6 @@ TEST(bore_to_exact_8mm) {
       for (int v : rim) { double h = (q.mesh.V[v].cast<double>() - f->p).dot(f->axis); if (h < 0.5 * (lo + hi)) { z0 = std::min(z0, h); z1 = std::max(z1, h); } else { zz0 = std::min(zz0, h); zz1 = std::max(zz1, h); } }
       CHECK(z1 - z0 < 5e-3); CHECK(zz1 - zz0 < 5e-3); CHECK(rim.size() >= 192);
       printf("  %s Rauschen %.2f: %.1f mm -> r-Fehler max %.2e, Randebenheit %.1e/%.1e, Rand %zu Punkte, %.2f s\n", open ? "offen      " : "geschlossen", noise, d, w.maxErr, z1 - z0, zz1 - zz0, rim.size(), s);
-      if (verbose()) writeStl(q.mesh, "/tmp/claude-0/s/188393614911/scratchpad/agent_cad/bore.stl");
     }
   }
 }
@@ -185,7 +184,7 @@ TEST(correct_plate) {
     double V = open ? 0 : volume(p.mesh);
     printf("  Rauschen %.2f offen %d: %d/%d exakt, Abweichung max %.1e, frei %zu von %zu, Volumen %.2f (Soll %.2f), %.2f s\n", noise, open, ex, all, err, fr, p.mesh.F.size(), V, plateVolume(), s);
     CHECK(ex == all); CHECK(err < 1e-4); CHECK(fr == 0); checkMesh(p, !open); if (!open) CHECK_NEAR(V, plateVolume(), 0.005 * plateVolume());
-    if (verbose()) { dump(p); writeStl(p.mesh, "/tmp/claude-0/s/188393614911/scratchpad/agent_cad/corr.stl"); }
+    if (verbose()) dump(p);
     if (c == 3) { auto* b = nearest(p, Type::Bore, Vec3d(-18, 6, 0)); CHECK(b); if (b) CHECK_NEAR(b->radius, 3.95, 0.051); }
   }
 }
@@ -280,5 +279,13 @@ TEST(freeform_neighbourhood) {
   double ff = 0; for (int t : p.mesh.tag) ff += t < 0; CHECK(ff > 0.4 * p.mesh.F.size()); int id = b->id;
   for (double d : {2.0, 3.0, 1.6}) { Part q = p; edit(q, id, ed(&Edit::diameter, d)); checkMesh(q, true); CHECK(wallError(q, id).maxErr < 1e-5); CHECK(q.find(id)->radius == d / 2); if (d == 2.0) { StepReport r = exportStep(outDir() + "/cad_test_frei.step", q, "Freiform", 3000); printf("  Freiform-STEP: E%d Z%d F%d solid %d %s\n", r.planes, r.cylinders, r.facets, r.solid, r.note.c_str()); CHECK(r.solid); CHECK(r.cylinders >= 2); CHECK(r.facets > 100 && r.facets <= 3300); } }
   Part q = p; correct(q, {}); checkMesh(q, true);
+}
+TEST(large_mesh_timing) {        // nur auf Wunsch (CADBIG=Kantenlänge), Erzeugung des Netzes dauert länger
+  const char* b = getenv("CADBIG"); if (!b) return; Part p; Mesh m = plateScan(atof(b), 0.03, true, 7); auto t0 = std::chrono::steady_clock::now(); std::clock_t c0 = std::clock(); float lastP = -1;
+  p = analyze(m, {}, [&](float f, const char* w) { if (verbose() && f > lastP + 0.03f) { lastP = f; printf("   %4.0f%% %-24s %.2f s, CPU %.2f s\n", f * 100, w, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(), double(std::clock() - c0) / CLOCKS_PER_SEC); } return true; });
+  double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(); const Feature* f = nearest(p, Type::Bore, Vec3d(-18, 6, 0)); CHECK(f); if (!f) return; int id = f->id; CHECK_NEAR(f->radius, 3.95, 0.02); if (verbose()) dump(p);
+  t0 = std::chrono::steady_clock::now(); edit(p, id, ed(&Edit::diameter, 8)); double e = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(); checkMesh(p, false); CHECK(wallError(p, id).maxErr < 1e-5);
+  Part q = p; t0 = std::chrono::steady_clock::now(); correct(q, {}); double c = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(); checkMesh(q, false);
+  printf("  %zu Dreiecke, %zu Merkmale: Analyse %.2f s, Bohrung 8 mm %.2f s, Korrektur %.2f s\n", m.F.size(), p.features.size(), s, e, c);
 }
 TEST_MAIN()

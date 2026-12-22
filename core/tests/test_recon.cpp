@@ -91,6 +91,13 @@ TEST(pack_depth_lossless) {
   for (size_t n = 0; n < p.size(); n += 9973) unpackDepth(p.data(), n, o);       // abgeschnitten: kein Absturz
 }
 
+/// Wartet, bis k weitere Bilder verfolgt wurden: der Test läuft so im Takt der Verarbeitung statt in Echtzeit (langsame Rechner).
+static bool step(ScannerSession& s, int k = 1, double maxSec = 20) {
+  auto n = [&] { return s.status()["frames"].i(); };
+  int f0 = n(); double t0 = nowSec();
+  while (n() < f0 + k) { if (nowSec() - t0 > maxSec) return false; usleep(3000); }
+  return true;
+}
 TEST(full_chain_orbit) {
   auto t = std::make_unique<MockOtter>(); MockOtter* m = t.get();
   setCalibration(*m);
@@ -101,10 +108,9 @@ TEST(full_chain_orbit) {
   double r0 = nowSec();
   auto fr = renderOrbit(rig, chipLaw(rig, Fmt::Y14), n, 360, true);
   printf("    Rendern %.1f s\n", nowSec() - r0);
-  std::atomic<bool> go{false}; std::atomic<int> cur{0}; double tGo = 0;
-  auto idx = [&] { return go ? std::clamp((int)((nowSec() - tGo) * 15), 0, n - 1) : 0; };
+  std::atomic<int> cur{0};
   m->makeFrame = [&](int ep, uint32_t k, int fmt, int frm) -> Bytes {
-    int i = idx(); cur = i;
+    int i = cur;
     if (ep == 0x81) return fr[i].y14;
     if (ep == 0x82) return Bytes(640 * 400, 120);
     return fr[i].jpg;
@@ -122,13 +128,13 @@ TEST(full_chain_orbit) {
   for (int k = 0; k < 3; k++) CHECK(s.preview(k, px.data(), 320, 200, 320) > 0);
   Json a = Json::object(); a["dir"] = dir;
   s.command("scan.start", a);
-  usleep(400000); tGo = nowSec(); go = true;
+  step(s, 3);
   int good = 0, lost = 0; double proc = 0;
-  while (cur < n - 1) { usleep(100000); auto j = s.status(); (j["tracking"].s() == "good" ? good : lost)++; proc = j["procMs"].d(); }
-  usleep(300000);
+  for (int i = 1; i < n; i++) { cur = i; if (!step(s)) break; auto j = s.status(); (j["tracking"].s() == "good" ? good : lost)++; proc += j["procMs"].d() / (n - 1); }
+  step(s, 2);
   auto j = s.status();
   printf("    gut %d, sonst %d, Schlüsselbilder %d, %.0f ms je Bild, %d Dreiecke, %.0f MB\n", good, lost, j["keyframes"].i(), proc, j["triangles"].i(), j["memoryMb"].d());
-  CHECK(good > 60 && lost < 8 && j["keyframes"].i() > 40 && j["triangles"].i() > 50000);
+  CHECK(good > 110 && lost < 8 && j["keyframes"].i() > 40 && j["triangles"].i() > 50000);
   LiveView lv; CHECK(s.liveView(lv, 0) && lv.frame.size() > 2000);
   // Endlage gegen die wahre Lage (Drift der Live-Verfolgung über 360°)
   Pose rel = fr[0].pose.inverse() * fr[n - 1].pose, Tw = fr[0].pose * lv.pose.inverse();  (void)Tw;
@@ -181,23 +187,23 @@ TEST(lost_and_found_rewind_reconnect) {
   for (int i = 0; i < 100 && s.status()["coverage"].d() < 0.02; i++) usleep(30000);
   Json a = Json::object(); a["dir"] = dir;
   s.command("scan.start", a);
-  usleep(300000);
-  auto go = [&](int from, int to) { for (int i = from; i != to; i += to > from ? 1 : -1) { cur = i; usleep(67000); } };
+  step(s, 3);
+  auto go = [&](int from, int to) { for (int i = from; i != to; i += to > from ? 1 : -1) { cur = i; step(s); } };
   go(0, 45);
   auto j = s.status(); int kf = j["keyframes"].i(); CHECK(j["tracking"].s() == "good");
-  cur = -1; usleep(700000); CHECK(s.status()["tracking"].s() == "lost");          // nichts im Bild
-  cur = 12; usleep(1200000); j = s.status(); printf("    nach Sprung: %s (Fitness %.2f)\n", j["tracking"].s().c_str(), j["fitness"].d());
+  cur = -1; step(s, 8); CHECK(s.status()["tracking"].s() == "lost");          // nichts im Bild
+  cur = 12; step(s, 14); j = s.status(); printf("    nach Sprung: %s (Fitness %.2f)\n", j["tracking"].s().c_str(), j["fitness"].d());
   CHECK(j["tracking"].s() == "good");
   s.command("scan.pause", Json()); usleep(200000);
   Json n = Json::object(); n["frames"] = 5; int k0 = s.status()["keyframes"].i(); s.command("scan.rewind", n);
   CHECK(s.status()["keyframes"].i() == k0 - 5); CHECK(kf > 10);
-  s.command("scan.resume", Json()); usleep(1200000);
+  s.command("scan.resume", Json()); step(s, 12);
   CHECK(s.status()["tracking"].s() == "good");
   // Kabel gezogen, Gerät meldet sich neu an: Scan läuft weiter
   m->unplug(); usleep(300000); CHECK(s.status()["state"].s() == "lost");
   auto t2 = std::make_unique<MockOtter>(); setCalibration(*t2); t2->makeFrame = mk; cur = 14;
   s.attach(std::move(t2), parseDescriptors(desc.data(), desc.size()));
-  usleep(1800000); j = s.status();
+  step(s, 14); j = s.status();
   printf("    nach neuem Anstecken: %s %s\n", j["state"].s().c_str(), j["tracking"].s().c_str());
   CHECK(j["state"].s() == "scanning" && j["tracking"].s() == "good");
   s.command("scan.cancel", Json());
