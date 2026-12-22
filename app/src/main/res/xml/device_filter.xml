@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Orbbec-Vendor 0x2BC5; Creality-Scanner. Werte dezimal. -->
+<resources>
+    <usb-device vendor-id="11205" product-id="1754" /> <!-- CR-Scan Otter -->
+    <usb-device vendor-id="11205" product-id="3076" /> <!-- CR-Scan Otter Lite -->
+    <usb-device vendor-id="11205" product-id="3081" /> <!-- CR-Scan Otter (Variante 0x0C09) -->
+    <usb-device vendor-id="11205" product-id="1692" /> <!-- CR-Scan Ferret -->
+    <usb-device vendor-id="11205" product-id="1697" /> <!-- CR-Scan Ferret Pro -->
+    <usb-device vendor-id="11205" product-id="1704" /> <!-- CR-Scan Raptor -->
+</resources>

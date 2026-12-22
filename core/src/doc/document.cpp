@@ -17,7 +17,6 @@
 #include "io/mesh_io.h"
 #include "recon/fusion.h"
 #include "recon/scan_store.h"
-#include "reg/marker_match.h"
 #include "sensor/markers.h"
 #include "reg/registration.h"
 
@@ -38,11 +37,11 @@ Json fin(double v) { return std::isfinite(v) ? Json(v) : Json(0.0); }
 /// Dreiecke entfernen, deren Umfeld in der (bearbeiteten) Punktwolke fehlt.
 void maskByCloud(Mesh& m, const PointCloud& c, float dist) {
   PointIndex idx(c.P);
-  std::vector<uint8_t> far(m.V.size());
-  parallelFor(m.V.size(), 512, [&](size_t i) { float d2 = 1e30f; far[i] = idx.nearest(m.V[i], &d2) < 0 || d2 > dist * dist; });
+  std::vector<uint8_t> gone(m.V.size());
+  parallelFor(m.V.size(), 512, [&](size_t i) { float d2 = 1e30f; gone[i] = idx.nearest(m.V[i], &d2) < 0 || d2 > dist * dist; });
   std::vector<uint8_t> del(m.F.size());
   size_t n = 0;
-  for (size_t f = 0; f < m.F.size(); f++) n += del[f] = far[m.F[f][0]] && far[m.F[f][1]] && far[m.F[f][2]];
+  for (size_t f = 0; f < m.F.size(); f++) n += del[f] = gone[m.F[f][0]] && gone[m.F[f][1]] && gone[m.F[f][2]];
   if (n) removeFaces(m, del);
 }
 /// Lageänderung für alles, was das Dokument ausser dem Netz noch hält.
@@ -834,9 +833,8 @@ Json docAlign(Document& A, Document& B, const Json& a, const Progress& p) {
   if (mode == "markers") {
     auto ma = A.state().markers, mb = B.state().markers;
     if (!ma || !mb || ma->size() < 3 || mb->size() < 3) throw Error("Auf mindestens einem Scan wurden weniger als drei Klebemarker erkannt. Bitte „Auto“ oder „Punkte“ verwenden.");
-    auto q = matchMarkers(*ma, *mb);
-    if (!q.ok) throw Error("Die beiden Scans haben keine drei gemeinsamen Marker. Bitte „Auto“ oder „Punkte“ verwenden.");
-    if (q.ambiguous) throw Error("Die Marker passen in mehreren Lagen gleich gut (zu regelmässig geklebt oder zu wenige gemeinsame). Bitte „Punkte“ verwenden.");
+    auto q = registerMarkers(*ma, *mb, 1.2f);
+    if (!q.ok) throw Error("Die Marker lassen sich nicht eindeutig zuordnen (zu wenige gemeinsame oder zu regelmässig geklebt). Bitte „Auto“ oder „Punkte“ verwenden.");
     fromMarkers = q.T; r = q;
   }
   report(p, 0.02f, "Oberflächen vorbereiten");

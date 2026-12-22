@@ -34,6 +34,7 @@ static Pose lookAt(const Vec3f& eye, const Vec3f& at) {
   Vec3f z = (at - eye).normalized(), x = z.cross(Vec3f(0, 1, 0)).normalized(), y = z.cross(x);
   Pose p = Pose::Identity(); p.linear() << x, y, z; p.translation() = eye; return p;
 }
+static float rotAngle(const Mat3f& R) { return std::acos(std::clamp((R.trace() - 1) / 2, -1.f, 1.f)); }
 struct Rendered { Bytes y14, jpg; Pose pose; };
 /// Bahn um das Objekt, Tiefenbild als Rohdaten des Tiefenchips mit Rauschen, Farbbild als JPEG der (verzeichneten) Farbkamera.
 static std::vector<Rendered> renderOrbit(const RigModel& m, const DepthLaw& law, int n, float deg, bool col) {
@@ -125,12 +126,13 @@ TEST(full_chain_orbit) {
   CHECK(s.status()["state"].s() == "preview");
   CHECK(s.status()["coverage"].d() > 0.05);
   std::vector<uint32_t> px(320 * 200);
-  for (int k = 0; k < 3; k++) CHECK(s.preview(k, px.data(), 320, 200, 320) > 0);
+  for (int k = 0; k < 3; k++) { int no = 0; for (int i = 0; i < 100 && no <= 0; i++) { no = s.preview(k, px.data(), 320, 200, 320); if (no <= 0) usleep(30000); } CHECK(no > 0); }
   Json a = Json::object(); a["dir"] = dir;
   s.command("scan.start", a);
   step(s, 3);
   int good = 0, lost = 0; double proc = 0;
-  for (int i = 1; i < n; i++) { cur = i; if (!step(s)) break; auto j = s.status(); (j["tracking"].s() == "good" ? good : lost)++; proc += j["procMs"].d() / (n - 1); }
+  for (int i = 1; i < n; i++) { cur = i; if (!step(s)) break; auto j = s.status(); (j["tracking"].s() == "good" ? good : lost)++; proc += j["procMs"].d() / (n - 1);
+    if (getenv("SCANY_TRACE")) { LiveView q; s.liveView(q, 0); static Pose X; static bool ok = false; if (!ok) { X = fr[0].pose * q.pose.inverse(); ok = true; } for (int b : {i, i - 1}) { Pose e = fr[b].pose.inverse() * (X * q.pose); fprintf(stderr, "  Bild %d Fehler %.2f mm %.3f rad %s\n", b, e.translation().norm(), rotAngle(e.linear()), j["tracking"].s().c_str()); } } }
   step(s, 2);
   auto j = s.status();
   printf("    gut %d, sonst %d, Schlüsselbilder %d, %.0f ms je Bild, %d Dreiecke, %.0f MB\n", good, lost, j["keyframes"].i(), proc, j["triangles"].i(), j["memoryMb"].d());

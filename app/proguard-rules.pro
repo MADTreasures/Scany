@@ -1,0 +1,2 @@
+-keep class ch.scany.core.** { *; }
+-keepclasseswithmembernames class * { native <methods>; }

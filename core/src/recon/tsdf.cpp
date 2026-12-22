@@ -322,7 +322,7 @@ Mesh TsdfVolume::extractMesh(float minWeight, bool color, const Progress& prog) 
         int e = T.tri[m][t], c = T.start[e], ex = x + (c & 1), ey = y + (c >> 1 & 1), ez = z + (c >> 2);
         int32_t bi = nbr[i * 8 + ((ex >> 3) | (ey >> 3) << 1 | (ez >> 3) << 2)];
         int v = vi(ex & 7, ey & 7, ez & 7) + 512 * T.axis[e];
-        std::atomic_ref<uint64_t>(bits[bi].m[v >> 6]).fetch_or(1ull << (v & 63), std::memory_order_relaxed);
+        __atomic_fetch_or(&bits[bi].m[v >> 6], 1ull << (v & 63), __ATOMIC_RELAXED);      // std::atomic_ref fehlt in der NDK-Bibliothek
       }
     });
   });

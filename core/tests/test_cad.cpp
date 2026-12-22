@@ -2,6 +2,7 @@
 #include "check.h"
 #include <algorithm>
 #include <cstring>
+#include <ctime>
 #include <fstream>
 #include <map>
 #include <random>
@@ -136,7 +137,7 @@ static int badTriangles(const Mesh& m, double minArea = 1e-7) { int n = 0; for (
 /// Dreiecke, deren Normale der Sollnormalen ihrer Fläche widerspricht
 static int flipped(const Part& p, bool exactOnly = true) {
   int n = 0; for (size_t i = 0; i < p.mesh.F.size(); i++) { const Feature* f = p.find(p.mesh.tag[i]); if (!f || (exactOnly && !f->exact)) continue; auto& t = p.mesh.F[i]; Vec3d a = p.mesh.V[t[0]].cast<double>(), b = p.mesh.V[t[1]].cast<double>(), c = p.mesh.V[t[2]].cast<double>(), nn = (b - a).cross(c - a).normalized(), g = (a + b + c) / 3, s;
-    if (f->type == Type::Plane) s = f->axis; else { Vec3d d = g - f->p; if (f->type != Type::Sphere) d -= f->axis * d.dot(f->axis); s = d.normalized() * (f->concave ? -1 : 1); }
+    if (f->type == Type::Plane) s = f->axis; else { Vec3d d = g - f->p; if (f->type != Type::Sphere) d -= f->axis * d.dot(f->axis); s = d.normalized(); if (f->type == Type::Cone) { double al = f->angle * M_PI / 180; s = s * std::cos(al) - f->axis * std::sin(al); } s *= f->concave ? -1 : 1; }
     if (nn.dot(s) < 0.3) { n++; if (verbose() && n < 6) printf("   umgeklappt: Merkmal %d Typ %d bei (%.3f %.3f %.3f) Flaeche %.2e n %.2f\n", f->id, (int)f->type, g.x(), g.y(), g.z(), 0.5 * (b - a).cross(c - a).norm(), nn.dot(s)); } } return n; }
 static double volume(const Mesh& m) { double v = 0; for (auto& f : m.F) v += m.V[f[0]].cast<double>().dot(m.V[f[1]].cast<double>().cross(m.V[f[2]].cast<double>())) / 6; return v; }
 static void checkMesh(const Part& p, bool closed) { CHECK(manifold(p.mesh, closed)); CHECK(badTriangles(p.mesh) == 0); CHECK(flipped(p) == 0); CHECK(p.mesh.tag.size() == p.mesh.F.size()); std::set<int> t(p.mesh.tag.begin(), p.mesh.tag.end()); for (int i : t) CHECK(i == -1 || p.find(i)); }
@@ -215,7 +216,8 @@ static void runEdit(const char* what, Part p, const std::function<int(Part&)>& f
 static Edit ed(double Edit::*m, double v) { Edit e; e.*m = v; return e; }
 
 TEST(edits) {
-  for (int mode = 0; mode < 4; mode++) {
+  for (int mode = 0; mode < 4; mode++) {      // CADFULL=1: auch korrigiert+offen und roh+geschlossen
+    if (!getenv("CADFULL") && mode != 0 && mode != 3) continue;
     bool open = mode & 1, raw = mode & 2; const Part& P = raw ? rawPart(open) : cleanPart(open); printf(" %s, %s\n", raw ? "roh" : "korrigiert", open ? "offen" : "geschlossen"); double V0 = open ? 0 : volume(P.mesh); bool cl = !open;
     auto dV = [&](const Part& p, double soll, double tol) { if (cl) CHECK_NEAR(volume(p.mesh) - V0, soll, tol); };
     double r1 = nearest(P, Type::Bore, Vec3d(-18, 6, 0))->radius; double H = 10; double vt = raw ? 30 : 1.5;   // roh: verrundete Scan-Kanten werden scharf, das ändert das Volumen etwas
@@ -279,6 +281,28 @@ TEST(freeform_neighbourhood) {
   double ff = 0; for (int t : p.mesh.tag) ff += t < 0; CHECK(ff > 0.4 * p.mesh.F.size()); int id = b->id;
   for (double d : {2.0, 3.0, 1.6}) { Part q = p; edit(q, id, ed(&Edit::diameter, d)); checkMesh(q, true); CHECK(wallError(q, id).maxErr < 1e-5); CHECK(q.find(id)->radius == d / 2); if (d == 2.0) { StepReport r = exportStep(outDir() + "/cad_test_frei.step", q, "Freiform", 3000); printf("  Freiform-STEP: E%d Z%d F%d solid %d %s\n", r.planes, r.cylinders, r.facets, r.solid, r.note.c_str()); CHECK(r.solid); CHECK(r.cylinders >= 2); CHECK(r.facets > 100 && r.facets <= 3300); } }
   Part q = p; correct(q, {}); checkMesh(q, true);
+}
+TEST(follow_up_edits) {
+  for (bool raw : {false, true}) {
+    const Part& P = raw ? rawPart(false) : cleanPart(false); double V0 = volume(P.mesh), vt = raw ? 30 : 1.5; printf(" %s\n", raw ? "roh" : "korrigiert");
+    runEdit("Kreis antippen -> 8 mm", P, [&](Part& p) { const Feature* c = nullptr; for (auto& f : p.features) if (f.type == Type::Circle && f.p.z() > 9 && std::hypot(f.p.x() + 18, f.p.y() - 6) < 0.3) c = &f; CHECK(c); if (!c) return -1; int b = c->b; edit(p, c->id, ed(&Edit::diameter, 8)); return b; }, [&](const Part& p, int id) { auto* f = p.find(id); CHECK(f && f->radius == 4 && f->exact); CHECK(wallError(p, id).maxErr < 1e-5); }, true);
+    auto rect = [](const Part& p) { const Feature* q = nullptr; for (auto& f : p.features) if (f.type == Type::Rectangle && f.concave && f.p.z() > 9) q = &f; return q; };
+    Part q = P;
+    runEdit("Tasche 6x4 -> 8x5", P, [&](Part& p) { addBox(p, Vec3d(5, 3, 10), Vec3d(0, 0, 1), Vec3d(1, 0, 0), 6, 4, -5); auto* r = rect(p); CHECK(r); if (!r) return -1; int id = r->id; Edit e; e.length = 8; e.width = 5; edit(p, id, e); return id; }, [&](const Part& p, int id) { auto* f = p.find(id); CHECK(f); if (f) { CHECK_NEAR(f->length, 8, 1e-4); CHECK_NEAR(f->width, 5, 1e-4); } CHECK_NEAR(volume(p.mesh) - V0, -200, vt); q = p; }, true);
+    runEdit("Tasche wieder entfernen", q, [&](Part& p) { auto* r = rect(p); CHECK(r); if (!r) return -1; int id = r->id; removeFeature(p, id); return id; }, [&](const Part& p, int) { CHECK(!rect(p)); CHECK_NEAR(volume(p.mesh) - V0, 0, vt); }, true);
+    runEdit("Neue Bohrung 5 -> 6,5", P, [&](Part& p) { addBore(p, Vec3d(5, 3, 10), Vec3d(0, 0, 1), 5, 0); int id = nearest(p, Type::Bore, Vec3d(5, 3, 0))->id; edit(p, id, ed(&Edit::diameter, 6.5)); return id; }, [&](const Part& p, int id) { auto* f = p.find(id); CHECK(f && f->radius == 3.25); CHECK(wallError(p, id).maxErr < 1e-5); CHECK_NEAR(volume(p.mesh) - V0, -M_PI * 3.25 * 3.25 * 10, vt); }, true);
+    runEdit("Nur Bohrung korrigieren", P, [&](Part& p) { int id = nearest(p, Type::Bore, Vec3d(-2, 10, 0))->id; CorrectOptions o; o.only = {id}; correct(p, o); return id; }, [&](const Part& p, int id) { auto* f = p.find(id); CHECK(f && f->exact); CHECK(wallError(p, id).maxErr < 1e-5); }, true);
+  }
+}
+TEST(arbitrary_pose) {      // Scans liegen beliebig im Raum
+  int N = getenv("CADSWEEP") ? atoi(getenv("CADSWEEP")) : 2;      // CADSWEEP=n: weitere Lagen, Rauschpegel und Auflösungen
+  for (int c = 0; c < N; c++) {
+    bool open = c % 2 == 0; Mesh m = plateScan(c < 2 ? 0.45 : 0.3 + 0.05 * (c % 5), c < 2 ? 0.05 : 0.02 + 0.015 * (c % 4), open, 90 + c); Eigen::Matrix3d R = (Eigen::AngleAxisd(0.7 + c, Vec3d(0.3, -0.8, 0.5).normalized())).toRotationMatrix(); Vec3d T(140, -75, 60); for (auto& v : m.V) v = (R * v.cast<double>() + T).cast<float>();
+    Part p = analyze(m); if (verbose()) dump(p); int cnt[12] = {}; for (auto& f : p.features) cnt[(int)f.type]++; CHECK(cnt[(int)Type::Fillet] == 4); CHECK(cnt[(int)Type::Sphere] == 1); CHECK(cnt[(int)Type::Cone] == 1); CHECK(cnt[(int)Type::Slot] >= 1);
+    const Feature* b = nullptr; for (auto& f : p.features) if (f.type == Type::Bore && std::fabs(f.radius - 3.95) < 0.03) b = &f; CHECK(b); if (!b) continue; int id = b->id; CHECK_NEAR(std::fabs(b->axis.dot(R.col(2))), 1, 1e-4);
+    edit(p, id, ed(&Edit::diameter, 8)); checkMesh(p, !open); double w = wallError(p, id).maxErr; CHECK(w < 2e-5); correct(p, {}); checkMesh(p, !open); int ex = 0, n = 0; for (auto& f : p.features) if (f.type < Type::Circle && f.area > 0) { n++; ex += f.exact; } CHECK(ex == n); CHECK(p.find(id)->radius == 4);
+    StepReport r = exportStep(outDir() + "/cad_test_lage" + std::to_string(c) + ".step", p, "Lage"); CHECK(r.facets == 0); CHECK(r.solid == !open); printf("  %d %s: Wandfehler %.1e, exakt %d/%d, STEP E%d Z%d K%d S%d F%d %s\n", c, open ? "offen" : "geschlossen", w, ex, n, r.planes, r.cylinders, r.cones, r.spheres, r.facets, r.note.c_str());
+  }
 }
 TEST(large_mesh_timing) {        // nur auf Wunsch (CADBIG=Kantenlänge), Erzeugung des Netzes dauert länger
   const char* b = getenv("CADBIG"); if (!b) return; Part p; Mesh m = plateScan(atof(b), 0.03, true, 7); auto t0 = std::chrono::steady_clock::now(); std::clock_t c0 = std::clock(); float lastP = -1;

@@ -430,7 +430,22 @@ Part analyze(const Mesh& in, const AnalyzeOptions& o, const Progress& prog) {
       if (refine(p, s, &rmsv[r]) && (s.k == SK::Plane || s.r < 3 * S.diag)) regs[r] = s;
     }
   };
-  refitAll(); relabel(6);
+  refitAll();
+  // Kleine ebene Flächen mit verrundetem Rand (z. B. Bohrungsgrund) sehen wie flache Kugeln aus: Inneres ohne Randzone prüfen
+  {
+    std::vector<std::vector<int>> rf(regs.size()); for (size_t i = 0; i < nf; i++) if (S.lab[i] >= 0) rf[S.lab[i]].push_back((int)i);
+    std::vector<int> ring(nf, 0); int R = std::clamp((int)std::ceil(std::max(0.8, 2.5 * h) / (0.6 * h)), 3, 12);
+    for (size_t r = 0; r < regs.size(); r++) if (regs[r].k != SK::Plane && rf[r].size() >= 40) {
+      if (regs[r].k == SK::Cone ? std::fabs(regs[r].al) < rad(70) : regs[r].r < 1.5 * std::sqrt(S.areaOf(rf[r]))) continue;      // deutlich gekrümmt
+      std::vector<int> cur, nx; for (int f : rf[r]) for (int k = 0; k < 3; k++) { int g = S.t.ff[f][k]; if (g < 0 || S.lab[g] != (int)r) { ring[f] = 1; cur.push_back(f); break; } }
+      for (int d = 2; d <= R; d++) { nx.clear(); for (int f : cur) for (int k = 0; k < 3; k++) { int g = S.t.ff[f][k]; if (g >= 0 && S.lab[g] == (int)r && !ring[g]) { ring[g] = d; nx.push_back(g); } } cur.swap(nx); }
+      FitPts q; for (int f : rf[r]) if (!ring[f]) { q.x.push_back(S.fc[f].cast<double>()); q.n.push_back(S.fn[f].cast<double>()); q.w.push_back(S.fa[f]); }
+      if (q.x.size() < 20 || (q.x.size() > 4000 && regs[r].k != SK::Sphere)) continue;
+      Surf s; double e = 0, ep = 0; if (!fitPlane(q, s, &ep)) continue; for (auto& x : q.x) { double d = regs[r].dist(x); e += d * d; } e = std::sqrt(e / q.x.size());
+      if (ep <= 1.25 * e + 0.04 * tol) { Vec3d mn = Vec3d::Zero(); for (auto& n : q.n) mn += n; if (s.n.dot(mn) < 0) s.n = -s.n; regs[r] = s; rmsv[r] = ep; }
+    }
+  }
+  relabel(6); refitAll(); relabel(4);
   // benachbarte gleiche Flächen zusammenfassen
   {
     double W = std::max(2.5, 8 * h);
@@ -440,6 +455,7 @@ Part analyze(const Mesh& in, const AnalyzeOptions& o, const Progress& prog) {
     for (size_t i = 0; i < nf; i++) for (int k = 0; k < 3; k++) { int g = S.t.ff[i][k]; if (g >= 0 && ab[i] >= 0 && ab[g] > ab[i]) adj.insert({ab[i], ab[g]}); }
     std::vector<int> root(regs.size()); std::iota(root.begin(), root.end(), 0);
     std::function<int(int)> fd = [&](int x) { while (root[x] != x) x = root[x] = root[root[x]]; return x; };
+    bool again = true; for (int pass = 0; pass < 3 && again; pass++) { again = false;      // nach einer Verschmelzung können weitere Paare passen
     for (auto [a, b] : adj) {
       int ra = fd(a), rb = fd(b);
       if (ra == rb || (regs[ra].k != SK::Plane && regs[ra].concave != regs[rb].concave)) continue;
@@ -450,10 +466,9 @@ Part analyze(const Mesh& in, const AnalyzeOptions& o, const Progress& prog) {
         FitPts pa = regionPoints(part.mesh, S.t, S.lab, ra, true, 2000), pb = regionPoints(part.mesh, S.t, S.lab, rb, true, 2000); double ea = rmsOf(pa, sa), eb = rmsOf(pb, sb);
         bool af = (int)sa.k < (int)sb.k; Surf s = af ? sa : sb; double r = 0; const FitPts& own = af ? pa : pb; if (own.x.size() < 20) continue;
         FitPts pj = pa; pj.x.insert(pj.x.end(), pb.x.begin(), pb.x.end()); pj.n.insert(pj.n.end(), pb.n.begin(), pb.n.end()); pj.w.insert(pj.w.end(), pb.w.begin(), pb.w.end());
-        if (getenv("CADD")) { Surf q = s; bool k = refine(pj, q, &r); printf("MERGE %d(%d,%zu) %d(%d,%zu) ea %.4f eb %.4f ref %d -> %.4f %.4f\n", ra, (int)sa.k, pa.x.size(), rb, (int)sb.k, pb.x.size(), ea, eb, k, rmsOf(pa, q), rmsOf(pb, q)); }
         if (!refine(pj, s, &r) || rmsOf(pa, s) > 1.1 * ea + 0.04 * tol || rmsOf(pb, s) > 1.1 * eb + 0.04 * tol) continue;
         root[rb] = ra; regs[ra] = s; for (auto& l : S.lab) if (l == rb) l = ra;
-        continue; }
+        again = true; continue; }
       if (sa.k != SK::Sphere && std::fabs(sa.n.dot(sb.n)) < std::cos(rad(8))) continue;
       if (sa.k == SK::Plane && sa.n.dot(sb.n) < 0) continue;
       if (sa.k != SK::Plane && std::fabs(sa.r - sb.r) > std::max(3 * tol, 0.15 * sa.r) && sa.k != SK::Cone) continue;
@@ -464,9 +479,9 @@ Part analyze(const Mesh& in, const AnalyzeOptions& o, const Progress& prog) {
       if (!refine(pj, s, &r)) continue;
       double ja = rmsOf(pa, s), jb = rmsOf(pb, s), lim = std::max(1.25, 1.0) , base = 0.12 * tol;
       if (ja > lim * ea + base || jb > lim * eb + base) continue;
-      root[rb] = ra; regs[ra] = s;
+      root[rb] = ra; regs[ra] = s; again = true;
       for (auto& l : S.lab) if (l == rb) l = ra;
-    }
+    } }
   }
   relabel(4); refitAll(); relabel(4); refitAll();
   report(prog, 0.88f, "Merkmale ableiten");
@@ -518,6 +533,7 @@ Part analyze(const Mesh& in, const AnalyzeOptions& o, const Progress& prog) {
   std::set<int> drop; for (auto& f : part.features) if (isSurface(f)) { double lim = f.type == Type::Sphere && f.coverage < 20 ? 0.75 : (f.type == Type::Cone && f.coverage < 200) ? 0.65 : 0.5; if (f.confidence < lim) drop.insert(f.id);
     // schmale Verrundungsstreifen (Scan-Kanten) sind Übergang, keine eigene Fläche
     if ((f.type == Type::Fillet || f.type == Type::Bore || f.type == Type::Shaft) && f.coverage < 200 && f.radius * rad(f.coverage) < 1.2) drop.insert(f.id); }
+  if (getenv("CADD")) for (int i : drop) { auto* f = part.find(i); printf("DROP %d typ %d conf %.2f A %.1f rms %.3f max %.3f cov %.0f nb %zu r %.2f ang %.1f\n", i, (int)f->type, f->confidence, f->area, f->rms, f->maxDev, f->coverage, f->neighbors.size(), f->radius, f->angle); }
   if (!drop.empty()) {
     for (auto& f : part.features) if (f.type == Type::Fillet && (drop.count(f.a) || drop.count(f.b))) drop.insert(f.id);
     for (int& l : part.mesh.tag) if (l >= 0 && drop.count(l)) l = -1;

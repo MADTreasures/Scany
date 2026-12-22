@@ -74,7 +74,7 @@ FuseResult fuseScan(const std::string& dir, const FuseOptions& o, const Progress
       }
       std::sort(c.begin(), c.end());
       std::vector<int> pick;
-      for (auto& q : c) { bool far = true; for (int k : pick) far &= std::abs(k - q.second) > std::max(5, N / 40); if (far) pick.push_back(q.second); if (pick.size() >= 3) break; }
+      for (auto& q : c) { bool apart = true; for (int k : pick) apart &= std::abs(k - q.second) > std::max(5, N / 40); if (apart) pick.push_back(q.second); if (pick.size() >= 3) break; }
       partner[i].insert(partner[i].end(), pick.begin(), pick.end());
     }
     std::vector<std::vector<PoseEdge>> E(N);
@@ -96,7 +96,7 @@ FuseResult fuseScan(const std::string& dir, const FuseOptions& o, const Progress
           TrackResult r = trackFrame(tf, mv, init, to);
           Pose dev = init.inverse() * r.pose;
           float shift = (dev * Vec3f(0, 0, rd.frames[i].centerZ) - Vec3f(0, 0, rd.frames[i].centerZ)).norm() / std::max(80.f, rd.frames[i].centerZ);
-          bool good = r.converged && r.fitness > (loop ? 0.7f : 0.6f) && r.overlap > (loop ? 0.35f : 0.3f) && r.rmse < 0.6f + 0.0025f * rd.frames[i].centerZ && shift < (loop ? 0.12f : 0.03f) && r.weakest > 0.004f;
+          bool good = r.converged && r.fitness > (loop ? 0.7f : 0.6f) && r.overlap > (loop ? 0.35f : 0.3f) && r.rmse < 0.6f + 0.0025f * rd.frames[i].centerZ && shift < (loop ? 0.12f : 0.03f) && r.weakest > 0.0015f;
           if (good) { E[i].push_back({j, (int)i, r.pose, r.fitness * r.fitness * std::min(1.f, r.weakest / 0.03f + 0.2f), loop}); loops += loop; }
           if (!loop) E[i].push_back({j, (int)i, init, good ? 0.3f : 0.6f, false});       // Live-Verfolgung als Rückhalt
         }
@@ -209,13 +209,16 @@ std::optional<BasePlane> findBasePlane(const std::vector<Vec3f>& P, const std::v
     n /= l;
     if (n.dot(N[a]) < 0) n = -n;
     float d = -n.dot(P[a]);
-    int in = 0, below = 0;
-    for (int k : s) { float q = n.dot(P[k]) + d; if (std::fabs(q) < tol && N[k].dot(n) > 0.8f) in++; else if (q < -3 * tol) below++; }
-    if (below > 0.02f * s.size()) return;            // darunter darf nichts liegen
-    best[h] = {(float)in / s.size(), BasePlane{n, d, (float)in / s.size()}};
+    int in = 0, below = 0, rim = 0, above = 0;
+    for (int k : s) { float q = n.dot(P[k]) + d; if (std::fabs(q) < tol && N[k].dot(n) > 0.8f) in++; else if (q < -3 * tol) { below++; rim += std::fabs(N[k].dot(n)) < 0.35f; } else if (q > 3 * tol) above++; }
+    float share = (float)in / s.size();
+    // Darunter darf nichts liegen – ausser dem Rand eines Drehtellers oder einer Platte (senkrechte Flächen). Solche
+    // Ebenen zählen weniger, damit eine Tischfläche immer Vorrang hat.
+    if (below > 0.02f * s.size()) { if (rim < 0.8f * below || below > 0.35f * s.size() || share < 0.2f || above < 0.05f * s.size()) return; best[h] = {0.1f * share + 0.06f, BasePlane{n, d, share}}; }
+    else best[h] = {share + 0.1f, BasePlane{n, d, share}};
   });
   auto it = std::max_element(best.begin(), best.end(), [](auto& a, auto& b) { return a.first < b.first; });
-  if (it->first < 0.08f) return {};
+  if (it->second.share < 0.08f) return {};
   BasePlane B = it->second;
   for (int r = 0; r < 3; r++) {
     Vec3d c = Vec3d::Zero(); size_t n = 0;

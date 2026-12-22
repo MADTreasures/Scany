@@ -176,7 +176,9 @@ TrackResult trackFrame(const TrackFrame& f, const ModelView& M, const Pose& init
       Vec3f tp = init * (init.inverse() * c0) - T * (init.inverse() * c0);
       Vec6 prior; prior << (rp * spread).cast<double>(), tp.cast<double>();
       Vec6 bs = S.asDiagonal() * A.b;
-      const double tau = 0.012 * N;
+      // Nur eingreifen, wo praktisch keine Form-Information vorliegt (Normalenrauschen allein ergibt ~0.0005..0.001).
+      // Ein höherer Wert zieht die Lage zur Vorhersage und lässt sie bei flachen Ansichten wegrutschen.
+      const double tau = 0.0015 * N;
       for (int k = 0; k < 6; k++) {
         double lam = es.eigenvalues()[k];
         if (lam >= tau) break;

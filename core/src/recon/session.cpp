@@ -576,13 +576,13 @@ void ScannerSession::track(TrackFrame& tf, const ImageF& zl, const RigModel& liv
     pose_ = r.pose; tPose_ = t; lastGood_ = pose_; tGood_ = t;
     fitness_ = r.fitness; weakest_ = r.weakest;
     goodRun_++; bad_ = 0;
-    bool weak = r.fitness < 0.72f || r.overlap < 0.35f || (r.weakest < 0.0035f && !photo && !useMk);
+    bool weak = r.fitness < 0.72f || r.overlap < 0.35f || (r.weakest < 0.0015f && !photo && !useMk);
     tr_ = weak ? Track::Weak : Track::Good;
-    if (weak && hint_.empty()) hint_ = r.weakest < 0.0035f && r.fitness > 0.72f ? "Form zu eben oder rund: mehr Umgebung ins Bild nehmen, Marker kleben oder Verfolgung „Textur“ wählen"
+    if (weak && hint_.empty()) hint_ = r.weakest < 0.0015f && r.fitness > 0.72f ? "Form zu eben oder rund: mehr Umgebung ins Bild nehmen, Marker kleben oder Verfolgung „Textur“ wählen"
                                       : r.overlap < 0.35f ? "Zu viel Neues auf einmal – langsamer bewegen" : "Erfassung unsicher – langsamer bewegen";
     else if (spin_ > 1.0f || speed_ > 300) hint_ = "Etwas langsamer bewegen";
     // Gute Bilder ins Modell übernehmen; nach einem Verlust erst zwei Bilder bestätigen lassen
-    if (goodRun_ >= 2 && !(r.weakest < 0.0012f && !photo && !useMk && r.fitness < 0.9f)) integrate(weak ? 0.4f : 1.f);
+    if (goodRun_ >= 2 && !(r.weakest < 0.0006f && !photo && !useMk && r.fitness < 0.9f)) integrate(weak ? 0.4f : 1.f);
     if (goodRun_ == 1) tr_ = Track::Weak;
   } else {
     bad_++; fitness_ = r.converged ? r.fitness : 0;
