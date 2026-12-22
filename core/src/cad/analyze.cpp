@@ -2,6 +2,7 @@
 // wechselweises Wachsen/Ausgleichen im Wettbewerb Ebene/Zylinder/Kugel/Kegel, Zusammenfassen, Randzuordnung.
 #include <Eigen/Dense>
 #include <algorithm>
+#include <atomic>
 #include <numeric>
 #include <unordered_map>
 #include "base/log.h"
@@ -432,31 +433,31 @@ Part analyze(const Mesh& in, const AnalyzeOptions& o, const Progress& prog) {
   auto relabel = [&](int sweeps) {
     const double ca0 = std::cos(S.angTol * 1.15), ca1 = std::cos(rad(50));
     for (int sw = 0; sw < sweeps; sw++) {
-      size_t ch = 0;
+      std::atomic<size_t> ch{0};
       std::vector<int> nl = S.lab;
-      for (size_t i = 0; i < nf; i++) {
+      parallelFor(nf, 4096, [&](size_t i) {
         int c[4], n = 0; c[n++] = S.lab[i]; bool diff = false;
         for (int k = 0; k < 3; k++) { int g = S.t.ff[i][k]; if (g < 0) continue; int l = S.lab[g]; if (l != S.lab[i]) { diff = true; if (l >= 0) c[n++] = l; } }
-        if (!diff) continue;
+        if (!diff) return;
         double bc = 1e9; int bl = -1; Vec3d x = S.fc[i].cast<double>(), nn = S.fn[i].cast<double>();
         for (int k = 0; k < n; k++) { if (c[k] < 0) continue; const Surf& s = regs[c[k]];
           double d = std::fabs(s.dist(x)), cs = s.normal(x).dot(nn); if (d > rt[c[k]] || cs < (closedCyl[c[k]] ? ca1 : ca0)) continue;
           double an = std::acos(std::clamp(cs, -1.0, 1.0)); double cost = d * d / (rt[c[k]] * rt[c[k]]) + an * an / (S.angTol * S.angTol);
           if (cost < bc) { bc = cost; bl = c[k]; } }
         if (bl != S.lab[i]) { nl[i] = bl; ch++; }
-      }
+      });
       S.lab.swap(nl);
-      if (!ch) break;
+      if (!ch.load()) break;
     }
   };
   std::vector<double> rmsv(regs.size(), 0);
   auto refitAll = [&] {
-    for (size_t r = 0; r < regs.size(); r++) {
+    parallelFor(regs.size(), 1, [&](size_t r) {      // je Fläche unabhängig
       FitPts p = regionPoints(part.mesh, S.t, S.lab, (int)r, true, 6000);
-      if (p.x.size() < 10) continue;
+      if (p.x.size() < 10) return;
       Surf s = regs[r];
       if (refine(p, s, &rmsv[r]) && (s.k == SK::Plane || s.r < 3 * S.diag)) regs[r] = s;
-    }
+    });
   };
   refitAll();
   // Kleine ebene Flächen mit verrundetem Rand (z. B. Bohrungsgrund) sehen wie flache Kugeln aus: Inneres ohne Randzone prüfen

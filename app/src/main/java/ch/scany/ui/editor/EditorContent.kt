@@ -23,6 +23,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -77,7 +79,8 @@ private fun Stage(s: EditorState, a: EditorActions, labels: () -> List<ScreenLab
     val insets = if (wide) WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Start + WindowInsetsSides.Bottom) else WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
     Box(Modifier.fillMaxSize().windowInsetsPadding(insets).padding(10.dp)) {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            TopBar(s, a)
+            // Die 3D-Ansicht zentriert unterhalb der Leiste
+            Box(Modifier.onGloballyPositioned { a.covered((it.positionInRoot().y + it.size.height).toInt()) }) { TopBar(s, a) }
             Row(Modifier.fillMaxWidth()) {
                 Box(Modifier.weight(1f)) { if (s.mode == Mode.COMPARE && s.compare.stats != null && s.align == null) HeatLegend(s.compare.range, height = if (low) 104.dp else 140.dp) }
                 ViewControls(s, a, horizontal = low)

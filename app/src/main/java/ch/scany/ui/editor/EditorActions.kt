@@ -30,6 +30,8 @@ interface EditorActions {
     fun camera(dir: String) {}
     /** Grösse der Bühne hat sich geändert (Blatt auf/zu, Drehen): Beschriftungen neu setzen. */
     fun stageChanged() {}
+    /** Höhe der oberen Leiste in Pixeln: die 3D-Ansicht zentriert das Modell darunter. */
+    fun covered(top: Int) {}
     fun select(s: SelectState) {}
     fun cut(c: CutState) {}
     fun applyCut() {}

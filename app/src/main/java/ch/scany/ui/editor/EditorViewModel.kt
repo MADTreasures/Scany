@@ -373,6 +373,7 @@ class EditorViewModel(app: Application, val projectId: String, startItemId: Stri
     override fun view(v: ViewState) = update { copy(view = v) }
     override fun camera(dir: String) = sync.camera(dir)
     override fun stageChanged() = sync.stageChanged()
+    override fun covered(top: Int) = sync.covered(top)
     override fun select(s: SelectState) = update { copy(select = s) }
     override fun cut(c: CutState) = update { copy(cut = c) }
     override fun compare(c: CompareState) = update { copy(compare = c) }

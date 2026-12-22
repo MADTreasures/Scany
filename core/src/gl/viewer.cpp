@@ -215,7 +215,14 @@ Mat4 Viewer::projM(const Camera& c, float asp, float r) const {
   Mat4 P = Mat4::Zero();
   if (st_.ortho) { float h = c.dist * t; n = c.dist - r * 2.5f; P(0, 0) = 1 / (h * asp); P(1, 1) = 1 / h; P(2, 2) = -2 / (f - n); P(2, 3) = -(f + n) / (f - n); P(3, 3) = 1; }
   else { P(0, 0) = 1 / (t * asp); P(1, 1) = 1 / t; P(2, 2) = -(f + n) / (f - n); P(2, 3) = -2 * f * n / (f - n); P(3, 2) = -1; }
+  // Bildmitte in den Bereich verschieben, den die Bedienleisten frei lassen
+  if (!shot_ && h_ > 0) P.row(1) -= std::clamp((insTop_ - insBottom_) / h_, -0.6f, 0.6f) * P.row(3);
   return P;
+}
+float Viewer::fitDist(const BBox& b) const {
+  const float asp = (float)w_ / std::max(1, h_); float t = std::tan(kFov / 2); if (asp < 1) t /= std::sqrt(asp);
+  const float free = std::clamp(1 - (insTop_ + insBottom_) / std::max(1, h_), 0.25f, 1.f);
+  return std::max(5.f, b.diag() * 0.5f) / std::sin(std::atan(t * std::min(free, asp))) * 0.93f;
 }
 BBox Viewer::boxOf(const std::shared_ptr<const void>& key, const std::vector<Vec3f>& P) const {
   for (auto i = boxes_.begin(); i != boxes_.end();) { if (i->key.expired()) i = boxes_.erase(i); else { if (i->p == key.get()) return i->b; ++i; } }
@@ -269,7 +276,7 @@ void Viewer::gesture(int type, float dx, float dy, float scale, float fx, float 
     cam_.target -= (right * dx - upv * dy) * px;
     if (scale > 0.01f && scale != 1) {                       // zum Mittelpunkt der Finger zoomen
       float nd = std::clamp(cam_.dist / scale, 2.f, 20000.f), k = 1 - nd / cam_.dist;
-      cam_.target += (right * (fx - w_ / 2.f) - upv * (fy - h_ / 2.f)) * px * k;
+      cam_.target += (right * (fx - w_ / 2.f) - upv * (fy - (h_ + insTop_ - insBottom_) / 2.f)) * px * k;
       cam_.dist = nd;
     }
   }
@@ -478,7 +485,7 @@ bool Viewer::draw() {
   for (auto& m : meshes_) m.second.used = false;
   for (auto& c : clouds_) c.second.used = false;
   if (scan_) { scan_->liveView(lv_, lv_.no); more = true; }
-  if (autoFit_ && !scan_) { BBox b = bounds(); if (b.valid()) { cam_.target = b.center(); cam_.dist = std::max(5.f, b.diag() * 0.5f) / std::sin(kFov / 2) * 1.05f; if (cam_.q.isApprox(Eigen::Quaternionf::Identity())) { Json a = Json::object(); (void)a; cam_.q = Eigen::Quaternionf(Eigen::AngleAxisf(0.42f, Vec3f::UnitX()) * Eigen::AngleAxisf(-0.6f, Vec3f::UnitY())); if (upAxis() == 'z') cam_.q = cam_.q * Eigen::Quaternionf(Eigen::AngleAxisf(-(float)M_PI / 2, Vec3f::UnitX())); } autoFit_ = false; } }
+  if (autoFit_ && !scan_) { BBox b = bounds(); if (b.valid()) { cam_.target = b.center(); cam_.dist = fitDist(b); if (cam_.q.isApprox(Eigen::Quaternionf::Identity())) { Json a = Json::object(); (void)a; cam_.q = Eigen::Quaternionf(Eigen::AngleAxisf(0.42f, Vec3f::UnitX()) * Eigen::AngleAxisf(-0.6f, Vec3f::UnitY())); if (upAxis() == 'z') cam_.q = cam_.q * Eigen::Quaternionf(Eigen::AngleAxisf(-(float)M_PI / 2, Vec3f::UnitX())); } autoFit_ = false; } }
   if (animDur_ > 0) {
     float k = (float)std::clamp((t - animT0_) / animDur_, 0., 1.), e = k * k * (3 - 2 * k);
     cam_.q = from_.q.slerp(e, to_.q); cam_.target = from_.target + (to_.target - from_.target) * e; cam_.dist = from_.dist * std::pow(to_.dist / from_.dist, e);
@@ -511,7 +518,7 @@ void Viewer::takeShot() {
     glBindRenderbuffer(GL_RENDERBUFFER, rb[1]); glRenderbufferStorageMultisample(GL_RENDERBUFFER, 4, GL_DEPTH_COMPONENT24, w, h); glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, rb[1]);
     bool ok = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
     if (ok) {
-      render(w, h, true);
+      shot_ = true; render(w, h, true); shot_ = false;
       glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fb[1]); glBindRenderbuffer(GL_RENDERBUFFER, rb[2]); glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, w, h); glFramebufferRenderbuffer(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, rb[2]);
       glBlitFramebuffer(0, 0, w, h, 0, 0, w, h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
       glBindFramebuffer(GL_READ_FRAMEBUFFER, fb[1]);
@@ -544,13 +551,14 @@ Json Viewer::command(const std::string& cmd, const Json& a) {
   } else if (cmd == "view") {
     std::string d = a["dir"].s("fit");
     Camera c = animDur_ > 0 ? to_ : cam_; BBox b = bounds();
-    if (b.valid()) { c.target = b.center(); float asp = (float)w_ / h_; c.dist = std::max(5.f, b.diag() * 0.5f) / std::sin(kFov / 2) * (asp < 1 ? std::max(0.75f, 0.95f / std::sqrt(asp) * 0.95f) : 1.05f); }
+    if (b.valid()) { c.target = b.center(); c.dist = fitDist(b); }
     float ax = 0, ay = 0; bool set = d != "fit"; const float h = (float)M_PI / 2;
     if (d == "back") ay = 2 * h; else if (d == "left") ay = h; else if (d == "right") ay = -h; else if (d == "top") ax = h; else if (d == "bottom") ax = -h; else if (d == "iso") { ax = 0.55f; ay = -0.7f; }
     if (set) { c.q = Eigen::Quaternionf(Eigen::AngleAxisf(ax, Vec3f::UnitX()) * Eigen::AngleAxisf(ay, Vec3f::UnitY())); if (upAxis() == 'z') c.q = c.q * Eigen::Quaternionf(Eigen::AngleAxisf(-h, Vec3f::UnitX())); }
     follow_ = false; autoFit_ = false;
     animateTo(c, 0.3f);
-  } else if (cmd == "follow") { follow_ = a["mode"].s() == "scanner"; if (follow_) { animDur_ = 0; autoFit_ = false; } }
+  } else if (cmd == "inset") { insTop_ = std::max(0.f, a["top"].f()); insBottom_ = std::max(0.f, a["bottom"].f()); }
+  else if (cmd == "follow") { follow_ = a["mode"].s() == "scanner"; if (follow_) { animDur_ = 0; autoFit_ = false; } }
   else if (cmd == "highlight") { highlight_.clear(); for (auto& i : a["ids"].items()) highlight_.push_back(i.i()); hlVersion_++; }
   else if (cmd == "clip") { clip_ = a["enabled"].b(); if (a["n"].size() == 3) { clipN_ = v3(a["n"]); clipD_ = a["d"].f(); } }
   else if (cmd == "screenshot") { shots_.push_back({a["path"].s(), a["w"].i(512), a["h"].i(512)}); r["ok"] = true; }

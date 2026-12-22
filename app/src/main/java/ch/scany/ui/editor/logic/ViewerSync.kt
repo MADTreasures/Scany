@@ -126,6 +126,7 @@ class ViewerSync(private val vm: EditorViewModel) {
     fun fit() = camera("fit")
 
     /** Die neue Grösse gilt erst, wenn der GL-Thread sie übernommen hat; darum kurz nachführen. Beim ersten Mal einpassen. */
+    fun covered(top: Int) { scope.launch { runCatching { send("inset", json("top" to top)) } } }
     fun stageChanged() {
         if (!placed) { placed = true; fit(); return }
         scope.launch { repeat(8) { delay(40); runCatching { project() } } }
