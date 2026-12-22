@@ -5,6 +5,7 @@ Android-App für den 3D-Scanner **Creality CR-Scan Otter**: direkt am Smartphone
 - **Verbinden:** eigener USB-Treiber, automatische Erkennung, Live-Vorschau, Fortsetzen nach Verbindungsabbruch
 - **Scannen:** Live-3D-Modell, Abstandsanzeige, Verfolgung über Form, Textur oder Marker, Pause, Zurückspulen, Drehteller
 - **Bearbeiten:** Punktwolke und Netz, Glätten, Störungen entfernen, Löcher schliessen, Farbe und Textur, mehrere Scans ausrichten und zusammenführen
+- **Kalibrieren:** geführt mit der mitgelieferten Punkteplatte; Ergebnis mit Vorher/Nachher, jederzeit zurück auf Werkskalibrierung
 - **CAD:** Ebenen, Bohrungen, Zapfen, Kugeln, Kegel, Radien, Kreise und Kanten erkennen, geometrisch exakt machen und Masse direkt eingeben
 - **Prüfen und drucken:** Messwerkzeuge, Vergleich mit dem Originalscan als Farbkarte, Druckvorbereitung
 - **Export:** STL, OBJ, PLY, 3MF, STEP, XYZ

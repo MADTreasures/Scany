@@ -77,19 +77,20 @@ private fun Stage(s: EditorState, a: EditorActions, labels: () -> List<ScreenLab
     LabelScope(labels) { a.label(it) }
     StrokeScope(stroke)
     val insets = if (wide) WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Start + WindowInsetsSides.Bottom) else WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
+    val legend = s.mode == Mode.COMPARE && s.compare.stats != null && s.align == null
     Box(Modifier.fillMaxSize().windowInsetsPadding(insets).padding(10.dp)) {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             // Die 3D-Ansicht zentriert unterhalb der Leiste
             Box(Modifier.onGloballyPositioned { a.covered((it.positionInRoot().y + it.size.height).toInt()) }) { TopBar(s, a) }
             Row(Modifier.fillMaxWidth()) {
-                Box(Modifier.weight(1f)) { if (s.mode == Mode.COMPARE && s.compare.stats != null && s.align == null) HeatLegend(s.compare.range, height = if (low) 104.dp else 140.dp) }
+                Box(Modifier.weight(1f)) { if (legend) HeatLegend(s.compare.range, height = if (low) 104.dp else 140.dp) }
                 ViewControls(s, a, horizontal = low)
             }
         }
         if (s.items.isEmpty() && !s.loading) EmptyProject(s, a, onImport, Modifier.align(Alignment.Center))
         Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
             val strip = s.view.clip && s.info != null && s.tool != Tool.CUT && s.tool != Tool.M_SECTION && s.cad.role == null
-            if (!strip && s.busy == null && s.cad.role == null) s.active?.let { InfoOverlay(it, Modifier.align(Alignment.Start)) }
+            if (!strip && s.busy == null && s.cad.role == null) s.active?.let { InfoOverlay(it, Modifier.align(if (legend) Alignment.End else Alignment.Start)) }
             if (!s.itemsOpen && !s.exportOpen) Messages(snackbar)
             s.cad.role?.let { r -> PromptBanner(r.text, { a.cad.pick(null) }) }
             if (strip) ClipStrip(s, a)

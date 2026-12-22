@@ -48,4 +48,9 @@ Bei zu wenig Strom bricht die Verbindung ab. Die App erkennt das, nimmt die Verb
 
 Für den Fall, dass etwas davon abweicht: **Einstellungen → Diagnose → Diagnosepaket** speichert Deskriptoren, Kalibrierdaten, Rohbilder und Protokoll. Damit lässt sich der Treiber gezielt anpassen.
 
-Scany schreibt nie Firmware oder Kalibrierdaten in den Scanner.
+## Kalibrierung
+Bei jedem Start liest Scany die Werkskalibrierung aus dem Scanner. Unter **Einstellungen → Kalibrierung** lässt sie sich mit der mitgelieferten Punkteplatte verfeinern: acht Positionen (20 bis 39 cm, dazu vier Neigungen), Auslösung von selbst. Bestimmt werden Abstandsfehler, Wölbung und – wenn der Punktabstand der Platte eingegeben wird – der Gesamtmassstab. Creality veröffentlicht das Punktmuster nicht; Scany erkennt deshalb jedes regelmässige Raster mit mindestens 9 Punkten, hell auf dunkel oder umgekehrt. Mit der echten Otter-Platte ist das noch nicht geprüft. Der QR-Code der Platte wird nicht benutzt.
+
+Im Test mit einem absichtlich verstellten, nachgebildeten Scanner sank der Massfehler von 1,5 % auf unter 0,01 %. In Wirklichkeit begrenzen Rauschen und Haltung das Ergebnis.
+
+Die Korrektur liegt nur auf dem Handy: Scany schreibt nie Firmware oder Kalibrierdaten in den Scanner.
