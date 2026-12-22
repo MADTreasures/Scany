@@ -50,6 +50,7 @@ int removeSpikes(Mesh& m, float sensitivity /*0..1*/);
 
 // ---- Auflösung ------------------------------------------------------------------------------
 /// Quadric-Error-Metrics; erhält Ränder, Farben, tag. targetFaces >= 4 oder maxError (mm) > 0.
+/// Texturen werden dabei (wie auch bei remeshIsotropic) in Eckpunktfarben übertragen, UV entfällt.
 void decimate(Mesh& m, size_t targetFaces, float maxError = 0, const Progress& p = {});
 void subdivide(Mesh& m);                                     // Loop-Unterteilung 1->4
 void remeshIsotropic(Mesh& m, float edgeLength, int iterations, const Progress& p = {});

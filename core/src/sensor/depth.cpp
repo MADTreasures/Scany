@@ -77,7 +77,8 @@ void filterDepth(ImageU16& raw, const DepthLaw& law, const RigModel& m, const De
   // zulässiger Rohwertbereich
   float rNear = law.a / f.zMin - law.b, rFar = law.a / f.zMax - law.b;
   int lo = std::clamp((int)std::floor(std::min(rNear, rFar)), 1, 65535), hi = std::clamp((int)std::ceil(std::max(rNear, rFar)), 1, 65535);
-  static thread_local ImageU16 tmp;
+  static thread_local ImageU16 tmpBuf;
+  ImageU16& tmp = tmpBuf;      // Referenz: thread_local-Namen würden in den Arbeitsthreads auf deren eigene Kopie zeigen
   tmp = raw;
   // Nachbar gehört zur selben Fläche, wenn der Rohwert (linear in 1/z) höchstens um 'tol' abweicht. 1.2 mm bei typischem Abstand,
   // mit z² skaliert über die Umrechnung in Rohwerte.
@@ -102,7 +103,8 @@ void filterDepth(ImageU16& raw, const DepthLaw& law, const RigModel& m, const De
   if (f.speckle <= 0) return;
   // kleine Flecken: Zusammenhang auf einem Viertelraster ist schnell und genügt für Störinseln
   const int s = 2, sw = w / s, sh = h / s;
-  static thread_local std::vector<int> parent, size;
+  static thread_local std::vector<int> parentBuf, sizeBuf;
+  auto &parent = parentBuf, &size = sizeBuf;
   parent.assign((size_t)sw * sh, -1);
   size.assign(parent.size(), 0);
   auto find = [&](int i) { while (parent[i] != i) { parent[i] = parent[parent[i]]; i = parent[i]; } return i; };

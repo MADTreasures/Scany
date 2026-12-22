@@ -10,6 +10,10 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release)
 endif()
+# Alle 64-Bit-Handys mit USB 3 (ab ca. 2018) beherrschen ARMv8.2; deutlich schneller bei Stereo und Fusion.
+if(ANDROID AND CMAKE_ANDROID_ARCH_ABI STREQUAL "arm64-v8a")
+  add_compile_options(-march=armv8.2-a+fp16+dotprod)
+endif()
 option(SCANY_TESTS "Host-Tests bauen" OFF)
 set(TP ${CMAKE_CURRENT_SOURCE_DIR}/../third_party)
 set(OPT -O3 -fno-math-errno -fno-trapping-math)
@@ -39,7 +43,7 @@ target_compile_options(scany_manifold PRIVATE -O3 -w -fexceptions)
 # --- Kern ------------------------------------------------------------------------------------
 file(GLOB_RECURSE CORE_SRC CONFIGURE_DEPENDS
   src/base/*.cpp src/usb/*.cpp src/sensor/*.cpp src/recon/*.cpp
-  src/geom/*.cpp src/reg/*.cpp src/cad/*.cpp src/io/*.cpp)
+  src/geom/*.cpp src/reg/*.cpp src/cad/*.cpp src/io/*.cpp src/doc/*.cpp)
 list(FILTER CORE_SRC EXCLUDE REGEX "/poisson_.*\\.cpp$")
 add_library(scany STATIC ${CORE_SRC})
 target_include_directories(scany PUBLIC src PRIVATE ${TP}/nanoflann)

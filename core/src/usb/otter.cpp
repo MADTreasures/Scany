@@ -246,9 +246,12 @@ void Otter::start(const StreamPlan& p, FrameCb f) {
   const char* tag[3] = {"Tiefe", "IR", "Farbe"};
   try {
     for (int i = 0; i < 3; i++) {
-      s_[i].reset();
-      if (cfg[i]->fmt == Fmt::Unknown || i >= (int)d_.vss.size()) continue;
-      s_[i] = std::make_unique<UvcStream>(*t_, d_, d_.vss[i].iface, tag[i]);
+      {
+        std::lock_guard<std::mutex> q(sMu_);
+        s_[i].reset();
+        if (cfg[i]->fmt == Fmt::Unknown || i >= (int)d_.vss.size()) continue;
+        s_[i] = std::make_unique<UvcStream>(*t_, d_, d_.vss[i].iface, tag[i]);
+      }
       StreamId id = (StreamId)i;
       streaming_ = true;
       s_[i]->start(*cfg[i], [this, id](FramePtr fr) { if (fcb_) fcb_(id, std::move(fr)); });
@@ -259,7 +262,7 @@ void Otter::start(const StreamPlan& p, FrameCb f) {
     for (auto& s : s_) if (s) s->beginStop();
     double end = nowSec() + 1;
     for (auto& s : s_) while (s && !s->drained() && !gone_ && nowSec() < end) usleep(3000);
-    for (auto& s : s_) if (s) { s->finishStop(!gone_); s.reset(); }
+    for (auto& s : s_) if (s) { s->finishStop(!gone_); std::lock_guard<std::mutex> q(sMu_); s.reset(); }
     streaming_ = false;
     throw;
   }
@@ -272,11 +275,11 @@ void Otter::stop() {
   for (auto& s : s_) while (s && !s->drained() && !gone_ && nowSec() < end) usleep(3000);
   for (auto& s : s_) if (s) s->finishStop(!gone_);
   streaming_ = false;
-  for (auto& s : s_) s.reset();
+  { std::lock_guard<std::mutex> q(sMu_); for (auto& s : s_) s.reset(); }
   if (!gone_) setLaser(false);
 }
-StreamStats Otter::stats(StreamId s) const { auto& p = s_[(int)s]; return streaming_ && p ? p->stats() : StreamStats{}; }
-StreamConfig Otter::config(StreamId s) const { auto& p = s_[(int)s]; return p ? p->config() : StreamConfig{}; }
+StreamStats Otter::stats(StreamId s) const { std::lock_guard<std::mutex> q(sMu_); auto& p = s_[(int)s]; return streaming_ && p ? p->stats() : StreamStats{}; }
+StreamConfig Otter::config(StreamId s) const { std::lock_guard<std::mutex> q(sMu_); auto& p = s_[(int)s]; return p ? p->config() : StreamConfig{}; }
 
 void Otter::startImu(ImuCb i, ButtonCb b) {
   icb_ = std::move(i);

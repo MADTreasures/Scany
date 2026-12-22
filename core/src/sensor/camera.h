@@ -20,6 +20,7 @@ struct RigModel {
   Vec3f T = Vec3f::Zero();
   float baselineFocal = 0;                // unit*Basis*Brennweite (mm*px): z = bf / (Disparität + dispOffset)
   float dispOffset = 0;
+  float dispScale = 1;                    // Bildbreite relativ zur Auflösung, für die bf und dispOffset gelten (nur Stereo)
   bool mirrored = false;                  // Rohbild musste gespiegelt werden, um ins Arbeitssystem zu kommen
   std::string source;                     // "Werkskalibrierung" oder Hinweis
 
@@ -37,5 +38,9 @@ RigModel buildRig(const usb::FactoryCalib& f, int depthW, int depthH, int colorW
 DepthLaw chipLaw(const RigModel& m, usb::Fmt fmt);
 constexpr float kStereoFix = 32;          // Festkomma der Stereo-Disparität
 DepthLaw stereoLaw(const RigModel& m);
+/// Modell für Stereo auf dem verwendeten Bild: Disparität in Pixeln dieser Auflösung.
+RigModel stereoRig(const RigModel& m);
+/// Farbe auf das Tiefenbild übertragen. rgb: Farbbild (3 Kanäle, evtl. verkleinert). out: wie z, 0,0,0 = ohne Farbe. uv: Farbpixel (volle Auflösung), u<0 ungültig.
+void registerColor(const ImageF& z, const RigModel& m, const ImageU8& rgb, ImageU8& out, Image<Vec2f>* uv = nullptr);
 
 }  // namespace scany

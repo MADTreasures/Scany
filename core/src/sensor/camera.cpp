@@ -4,6 +4,8 @@
 
 #include "base/json.h"
 #include "base/log.h"
+#include "base/parallel.h"
+#include <algorithm>
 
 namespace scany {
 
@@ -47,6 +49,10 @@ RigModel buildRig(const usb::FactoryCalib& f, int dw, int dh, int colW, int colH
     if (!(m.baselineFocal > 100)) throw Error("Werkskalibrierung ist unplausibel (Tiefengesetz)");
   } else throw Error("Das Tiefengesetz des Scanners konnte nicht gelesen werden");
   m.source = "Werkskalibrierung";
+  float rel = m.fx / f.depth[0].focal;
+  m.dispScale = 1;
+  for (float c : {1.f, 0.5f, 0.625f, 0.25f}) if (std::fabs(rel / c - 1) < 0.06f) m.dispScale = c;
+  if (m.dispScale == 1 && std::fabs(rel - 1) >= 0.06f && dw < 1280) m.dispScale = dw / 1280.f;
 
   if (colW > 0 && colH > 0) {
     const usb::CameraParam* cr = nullptr;
@@ -91,6 +97,30 @@ DepthLaw chipLaw(const RigModel& m, usb::Fmt fmt) {
   return {a, b};
 }
 DepthLaw stereoLaw(const RigModel& m) { return {m.baselineFocal * kStereoFix, m.dispOffset * kStereoFix}; }
+
+RigModel stereoRig(const RigModel& m) { RigModel r = m; r.baselineFocal *= m.dispScale; r.dispOffset *= m.dispScale; r.dispScale = 1; return r; }
+
+void registerColor(const ImageF& z, const RigModel& m, const ImageU8& rgb, ImageU8& out, Image<Vec2f>* uv) {
+  if (out.w != z.w || out.h != z.h || out.ch != 3) out = ImageU8(z.w, z.h, 3);
+  if (uv && (uv->w != z.w || uv->h != z.h)) *uv = Image<Vec2f>(z.w, z.h, 1, Vec2f(-1, -1));
+  const float s = m.cw > 0 ? (float)rgb.w / m.cw : 0;
+  parallelFor(z.h, 8, [&](size_t yy) {
+    int y = (int)yy;
+    uint8_t* o = out.row(y);
+    for (int x = 0; x < z.w; x++, o += 3) {
+      o[0] = o[1] = o[2] = 0;
+      if (uv) uv->at(x, y) = Vec2f(-1, -1);
+      float d = z.at(x, y), u, v;
+      if (d <= 0 || !m.hasColor || !m.colorPixel(m.backproject((float)x, (float)y, d), u, v)) continue;
+      if (uv) uv->at(x, y) = Vec2f(u, v);
+      float a = (u + .5f) * s - .5f, b = (v + .5f) * s - .5f;
+      int i = std::clamp((int)std::floor(a), 0, rgb.w - 2), j = std::clamp((int)std::floor(b), 0, rgb.h - 2);
+      float fa = std::clamp(a - i, 0.f, 1.f), fb = std::clamp(b - j, 0.f, 1.f);
+      const uint8_t *p = rgb.row(j) + 3 * i, *q = p + 3 * rgb.w;
+      for (int c = 0; c < 3; c++) o[c] = (uint8_t)std::max(1.f, (1 - fb) * ((1 - fa) * p[c] + fa * p[c + 3]) + fb * ((1 - fa) * q[c] + fa * q[c + 3]) + .5f);
+    }
+  });
+}
 
 std::string RigModel::toJson() const {
   Json j = Json::object();

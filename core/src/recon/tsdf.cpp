@@ -453,6 +453,15 @@ int LiveMesh::update(const TsdfVolume& V, float minWeight, int budget) {
     i.touched = std::max(i.touched, b->touched);
     i.blocks.push_back(b.get());
   }
+  // Würfel am Kachelrand greifen auf den +x/+y/+z-Nachbarn zu: dessen Änderung betrifft auch diese Kachel
+  for (auto& b : V.blocks()) {
+    int e = ((b->key.x() & 3) == 0) | ((b->key.y() & 3) == 0) << 1 | ((b->key.z() & 3) == 0) << 2;
+    if (!e) continue;
+    for (int k = 1; k < 8; k++) if ((k & e) == k) {
+      auto it = map.find(key(Vec3i((b->key.x() - (k & 1)) >> 2, (b->key.y() - (k >> 1 & 1)) >> 2, (b->key.z() - (k >> 2)) >> 2)));
+      if (it != map.end()) items[it->second].touched = std::max(items[it->second].touched, b->touched);
+    }
+  }
   std::vector<size_t> todo;
   {
     std::lock_guard<std::mutex> l(mu_);

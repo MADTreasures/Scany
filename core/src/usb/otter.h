@@ -108,5 +108,6 @@ class Otter {
   uint32_t lastBtn_ = 0;
   int ring_ = -1;
   std::mutex opMu_;
+  mutable std::mutex sMu_;      // schützt s_ gegen gleichzeitige Statistik-Abfragen
 };
 }  // namespace scany::usb
