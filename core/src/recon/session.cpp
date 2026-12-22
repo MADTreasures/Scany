@@ -146,6 +146,10 @@ Json ScannerSession::info() {
     k["fx"] = rigRaw_.fx; k["cx"] = rigRaw_.cx; k["cy"] = rigRaw_.cy; k["farbe"] = rigRaw_.hasColor;
     j["calibration"] = k;
   }
+  if (!work_.empty()) try {
+    const Json all = Json::parse(readFile(work_ + "/calibration.json"));
+    if (all.has(serial())) j["board"] = all[serial()];
+  } catch (const std::exception&) {}
   j["imu"] = d->imuActive() || !d->desc().hids.empty(); j["colorOk"] = d->desc().vss.size() > 2; j["ledOk"] = d->propSupported(PropRingLed);
   return j;
 }
@@ -157,7 +161,7 @@ Json ScannerSession::command(const std::string& c, const Json& a) {
   if (c == "configure") { configure(a); return ok(); }
   if (c == "preview.start") { if (!streaming_) startStreams(); if (st_ != St::Scanning && st_ != St::Paused) st_ = St::Preview; return ok(); }
   if (c == "preview.stop") { stopStreams(); if (st_ == St::Preview || st_ == St::Starting || st_ == St::Error) st_ = St::Ready; return ok(); }
-  if (c == "scan.start") { scanStart(a["dir"].s()); return ok(); }
+  if (c == "scan.start") { if (boardOn_) throw Error("Zuerst die Kalibrierung beenden"); scanStart(a["dir"].s()); return ok(); }
   if (c == "scan.pause") { if (st_ == St::Scanning) { st_ = St::Paused; std::lock_guard<std::mutex> v(volMu_); saveJson(false); } return ok(); }
   if (c == "scan.resume") {
     if (st_ != St::Paused) throw Error("Es ist kein pausierter Scan vorhanden");
@@ -171,6 +175,7 @@ Json ScannerSession::command(const std::string& c, const Json& a) {
   if (c == "scan.rewind") { rewind(a["frames"].i(10)); return ok(); }
   if (c == "set") { setControl(a["key"].s(), a["value"].f()); return ok(); }
   if (c == "calibrate.plane") return calibratePlane();
+  if (c.rfind("board.", 0) == 0) return boardCommand(c, a);
   if (c == "mirror") {
     std::string v = a["value"].s("auto");
     mirror_ = v == "on" ? 1 : v == "off" ? 0 : -1;
@@ -256,6 +261,8 @@ void ScannerSession::startStreams() {
       rigLive_ = rigStore_.scaled(1.f / liveDiv_);
     }
     rigTrack_ = rigLive_.scaled(0.5f);
+    lawBase_ = law_;
+    loadCorrection();
     {
       std::lock_guard<std::mutex> l(frMu_);
       qd_.clear(); qi_.clear(); qc_.clear();
@@ -366,8 +373,10 @@ void ScannerSession::process(Bundle& b) {
     if (raw.w != store.w || raw.h != store.h) return;
     if (b.ir && b.ir->fmt == Fmt::Grey) flipGrey(b.ir->data.data(), b.ir->w, b.ir->h, ir, true); else ir = ImageU8();
   }
+  if (!boardOn_) corr_.unwarp(raw, store, lawBase_);
   filterDepth(raw, law, store, df);
   downsampleDepth(raw, law, div, zl);
+  if (boardOn_) boardFrame(raw, b);
 
   // Kennzahlen
   size_t valid = 0;
@@ -994,6 +1003,139 @@ Json ScannerSession::calibratePlane() {
   float expect = 0.05f + 0.0006f * std::fabs(n.dot(c));
   j["scaleHint"] = rms < expect ? "Messung in Ordnung" : rms < 3 * expect ? "Erhöhtes Rauschen – Belichtung und Abstand prüfen" : "Starke Abweichung – Fläche, Abstand und Tiefenquelle prüfen";
   return j;
+}
+
+// ---- Kalibrierung mit der Punkteplatte -----------------------------------------------------------------
+namespace {
+struct BoardStep { float dist; int dir; const char* text; };    // dir: 0 gerade, 1 rechts, 2 links, 3 oben, 4 unten näher
+constexpr BoardStep kSteps[] = {
+  {200, 0, "Gerade auf die Platte schauen, Abstand 20 cm"}, {250, 0, "Etwas weiter weg: Abstand 25 cm"},
+  {320, 0, "Noch weiter weg: Abstand 32 cm"}, {390, 0, "Grösster Abstand: 39 cm"},
+  {290, 1, "Schräg halten: Die rechte Seite der Platte kommt näher"}, {290, 2, "Schräg halten: Die linke Seite der Platte kommt näher"},
+  {290, 3, "Schräg halten: Die obere Seite der Platte kommt näher"}, {290, 4, "Schräg halten: Die untere Seite der Platte kommt näher"}};
+constexpr int kNeed = 3;
+constexpr size_t kStepCount = sizeof kSteps / sizeof *kSteps;
+Json boardJson(const BoardResult& r) {
+  Json j = Json::object();
+  j["ok"] = r.ok; j["absolute"] = r.absolute; j["message"] = r.message; j["views"] = r.views;
+  j["pitchMeasured"] = r.pitchMeasured; j["pitch"] = r.pitch; j["flatBefore"] = r.flatBefore; j["flatAfter"] = r.flatAfter;
+  j["scaleBefore"] = r.scaleBefore; j["scaleAfter"] = r.scaleAfter; j["maxAfter"] = r.maxAfter; j["zMin"] = r.zMin; j["zMax"] = r.zMax;
+  return j;
+}
+}  // namespace
+std::string ScannerSession::serial() const { auto d = dev(); std::string s = d ? d->version().serial : ""; return s.empty() ? "unbekannt" : s; }
+void ScannerSession::loadCorrection() {
+  corr_ = {}; law_ = lawBase_;
+  if (boardOn_ || work_.empty()) return;
+  std::string s = readFile(work_ + "/calibration.json");
+  if (s.empty()) return;
+  try {
+    const Json j = Json::parse(s)[serial()][stereo_ ? "stereo" : "chip"];
+    if (j.isNull()) return;
+    DepthCorrection c; c.k = j["k"].d(1); c.e = j["e"].d(); for (int i = 0; i < 3; i++) c.q[i] = j["q"][i].d();
+    if (!(c.k > 0.7 && c.k < 1.3) || std::fabs(c.e) > 2e-3) throw Error("Werte ausserhalb des Bereichs");
+    corr_ = c; law_ = c.apply(lawBase_);
+    LOGI("scan", "Eigene Kalibrierung aktiv: Massstab %.5f, Versatz %.3g /mm", c.k, c.e);
+  } catch (const std::exception& e) { LOGW("scan", "Eigene Kalibrierung unlesbar, Werkswerte gelten: %s", e.what()); }
+}
+Json ScannerSession::boardCommand(const std::string& c, const Json& a) {
+  if (st_ == St::Scanning || st_ == St::Paused) throw Error("Während eines Scans ist keine Kalibrierung möglich");
+  if (c == "board.start") {
+    configure(Json::parse(R"({"mode":"object","size":"medium","track":"geometry","color":true})"));
+    { std::lock_guard<std::mutex> l(boardMu_); board_ = {}; }
+    boardOn_ = true;
+    try { if (!streaming_) startStreams(); else { std::lock_guard<std::mutex> l(cfgMu_); loadCorrection(); } } catch (...) { boardOn_ = false; throw; }
+    if (!rigRaw_.hasColor) { boardOn_ = false; std::lock_guard<std::mutex> l(cfgMu_); loadCorrection(); throw Error("Die Kalibrierung braucht die Farbkamera"); }
+    st_ = St::Preview;
+    return boardStatus();
+  }
+  if (c == "board.status") return boardStatus();
+  if (c == "board.cancel") {
+    boardOn_ = false;
+    std::lock_guard<std::mutex> l(cfgMu_); loadCorrection();
+    std::lock_guard<std::mutex> q(boardMu_); board_ = {};
+    return ok();
+  }
+  if (c == "board.solve") {
+    std::lock_guard<std::mutex> l(boardMu_);
+    if (board_.step < kStepCount) throw Error("Es fehlen noch Aufnahmen");
+    board_.result = solveBoard(board_.views, a["pitch"].d());
+    auto& r = *board_.result;
+    LOGI("scan", "Platte: %d Aufnahmen, Punktabstand %.4f mm, Massfehler %.3f -> %.3f %%, Ebenheit %.4f -> %.4f mm %s", r.views, r.pitchMeasured, r.scaleBefore, r.scaleAfter, r.flatBefore, r.flatAfter, r.message.c_str());
+    return boardJson(r);
+  }
+  if (c == "board.apply") {
+    BoardResult r;
+    { std::lock_guard<std::mutex> l(boardMu_); if (!board_.result || !board_.result->ok) throw Error("Es liegt kein gültiges Ergebnis vor"); r = *board_.result; }
+    if (work_.empty()) throw Error("Kein Speicherort für die Kalibrierung");
+    Json all = Json::object();
+    try { std::string s = readFile(work_ + "/calibration.json"); if (!s.empty()) all = Json::parse(s); } catch (const std::exception&) {}
+    Json k = boardJson(r); k["k"] = r.corr.k; k["e"] = r.corr.e; k["q"] = Json::vec(r.corr.q, 3); k["time"] = (int64_t)::time(nullptr);
+    all[serial()][stereo_ ? "stereo" : "chip"] = k;
+    std::string s = all.dump(); writeFile(work_ + "/calibration.json", s.data(), s.size());
+    boardOn_ = false;
+    std::lock_guard<std::mutex> l(cfgMu_); loadCorrection();
+    if (corr_.identity() && !r.corr.identity()) throw Error("Die Kalibrierung konnte nicht gespeichert werden");
+    return ok();
+  }
+  if (c == "board.reset") {
+    Json all = Json::object(), rest = Json::object();
+    try { std::string s = readFile(work_ + "/calibration.json"); if (!s.empty()) all = Json::parse(s); } catch (const std::exception&) {}
+    for (auto& e : all.fields()) if (e.first != serial()) rest[e.first] = e.second;
+    std::string s = rest.dump(); writeFile(work_ + "/calibration.json", s.data(), s.size());
+    if (streaming_) { std::lock_guard<std::mutex> l(cfgMu_); loadCorrection(); }
+    LOGI("scan", "Eigene Kalibrierung gelöscht, Werkswerte gelten wieder");
+    return ok();
+  }
+  throw Error("Unbekannter Befehl: " + c);
+}
+Json ScannerSession::boardStatus() {
+  std::lock_guard<std::mutex> l(boardMu_);
+  Json j = Json::object(); auto& b = board_;
+  const bool done = b.step >= kStepCount;
+  j["active"] = boardOn_.load(); j["done"] = done; j["step"] = b.step; j["steps"] = kStepCount; j["have"] = b.have; j["need"] = kNeed;
+  j["text"] = done ? "Alle Aufnahmen sind da" : kSteps[b.step].text; j["direction"] = done ? 0 : kSteps[b.step].dir; j["target"] = done ? 0.f : kSteps[b.step].dist;
+  j["hint"] = b.hint; j["good"] = b.good; j["distance"] = b.distance; j["tilt"] = b.tilt; j["dots"] = b.dots;
+  Json s = Json::array(); for (auto& p : b.seen) { s.push(p.x()); s.push(p.y()); } j["seen"] = s;      // 0..1 im Farbbild
+  return j;
+}
+/// Läuft im Verarbeitungsthread unter cfgMu_: Platte suchen und passende Aufnahmen von selbst übernehmen.
+void ScannerSession::boardFrame(const ImageU16& raw, const Bundle& b) {
+  const double now = nowSec();
+  { std::lock_guard<std::mutex> l(boardMu_); if (board_.step >= kStepCount || now - board_.tLook < 0.2) return; board_.tLook = now; }
+  auto say = [&](const std::string& t) { std::lock_guard<std::mutex> l(boardMu_); board_.hint = t; board_.good = false; board_.last.reset(); };
+  if (!b.color || b.color->fmt != Fmt::Mjpg) return say("Warte auf das Farbbild …");
+  if (std::fabs(b.color->t - b.depth->t) > 0.045) return;
+  ImageU8 g = jpegDecode(b.color->data.data(), b.color->size, 1, 1);
+  if (g.empty()) return;
+  ImageF z; downsampleDepth(raw, lawBase_, liveDiv_, z);
+  ImageU8 dummy(8, 8, 3), reg; Image<Vec2f> uv;
+  registerColor(z, rigLive_, dummy, reg, &uv);
+  std::string why; std::vector<Marker2D> seen;
+  auto v = analyseBoard(z, rigLive_, uv, g, (float)g.w / rigLive_.cw, &why, &seen);
+  std::lock_guard<std::mutex> l(boardMu_);
+  auto& B = board_;
+  B.seen.clear(); for (size_t i = 0; i < seen.size() && i < 250; i++) B.seen.push_back({seen[i].u / rigLive_.cw, seen[i].v / rigLive_.ch});
+  B.good = false;
+  if (!v) { B.hint = why; B.dots = 0; B.last.reset(); return; }
+  B.distance = v->distance; B.tilt = v->tilt; B.dots = v->dots;
+  const BoardStep& S = kSteps[B.step];
+  const bool steady = B.last && b.depth->t - B.lastT < 1.2 && std::fabs(B.last->distance - v->distance) < 1.5f && std::fabs(B.last->tilt - v->tilt) < 1.f;
+  B.last = *v; B.lastT = b.depth->t;
+  const float tol = S.dir ? 0.2f : 0.08f, rel = v->distance / S.dist - 1;
+  // Neigungsrichtung aus der Ebene 1/z = L·(x,y,1): L.x > 0 heisst rechts näher, L.y > 0 unten näher
+  const Eigen::Vector3d L = v->A.topLeftCorner<3, 3>().ldlt().solve(v->b.head<3>());
+  if (rel < -tol) B.hint = "Weiter weg gehen"; else if (rel > tol) B.hint = "Näher herangehen";
+  else if (!S.dir && v->tilt > 9) B.hint = "Gerade ausrichten: Scanner senkrecht über die Platte halten";
+  else if (S.dir && v->tilt < 11) B.hint = "Stärker neigen (etwa 20 Grad)";
+  else if (S.dir && v->tilt > 38) B.hint = "Etwas weniger neigen (etwa 20 Grad)";
+  else if (S.dir && ((S.dir <= 2 ? std::fabs(L.x()) < 1.2 * std::fabs(L.y()) || (L.x() > 0) != (S.dir == 1) : std::fabs(L.y()) < 1.2 * std::fabs(L.x()) || (L.y() < 0) != (S.dir == 3)))) B.hint = "In die andere Richtung neigen";
+  else if (!steady) B.hint = "Ruhig halten …";
+  else {
+    B.good = true; B.hint = "Gut so, halten …";
+    B.views.push_back(std::move(*v));
+    if (++B.have >= kNeed) { B.step++; B.have = 0; B.last.reset(); }
+  }
 }
 Json ScannerSession::diagDump(const std::string& dir) {
   mkdir(dir.c_str(), 0775);

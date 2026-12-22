@@ -4,7 +4,7 @@
 namespace scany {
 struct Marker2D { float u, v, r; float quality; };
 /// gray: Farbbild als Helligkeit (beliebige Auflösung).
-std::vector<Marker2D> detectMarkers(const ImageU8& gray, float minRadius = 2.5f, float maxRadius = 40);
+std::vector<Marker2D> detectMarkers(const ImageU8& gray, float minRadius = 2.5f, float maxRadius = 40, size_t maxCount = 60);
 /// z: Tiefenbild in mm, uv: zugehöriges Farbpixel je Tiefenpixel (gleiche Skala wie die Marker; u<0 = ungültig).
 /// Mitte = Schnitt des Farbstrahls mit der Ebene durch die Umgebung des Markers. Ergebnis im Tiefenkamera-System.
 std::vector<Vec3f> locateMarkers(const std::vector<Marker2D>& m, const ImageF& z, const RigModel& cam, const Image<Vec2f>& uv);

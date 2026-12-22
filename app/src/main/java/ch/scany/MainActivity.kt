@@ -24,6 +24,7 @@ import ch.scany.ui.editor.EditorScreen
 import ch.scany.ui.home.HomeScreen
 import ch.scany.ui.scan.ScanScreen
 import ch.scany.ui.scan.SetupScreen
+import ch.scany.ui.settings.CalibrationScreen
 import ch.scany.ui.settings.DiagnosisScreen
 import ch.scany.ui.settings.HelpScreen
 import ch.scany.ui.settings.LicensesScreen
@@ -70,8 +71,9 @@ private fun ScanyNav(nav: NavHostController) {
             EditorScreen(projectId = e.arguments?.getString("project").orEmpty(), startItemId = e.arguments?.getString("item").orEmpty().ifEmpty { null }, onBack = { pop() },
                 onNewScan = { nav.navigate(Routes.setup(it)) { popUpTo("home"); launchSingleTop = true } })
         }
-        composable("settings") { SettingsScreen(onBack = { pop() }, onDiagnosis = dropUnlessResumed { nav.navigate("diagnosis") }, onHelp = dropUnlessResumed { nav.navigate("help") }, onLicenses = dropUnlessResumed { nav.navigate("licenses") }) }
+        composable("settings") { SettingsScreen(onBack = { pop() }, onDiagnosis = dropUnlessResumed { nav.navigate("diagnosis") }, onHelp = dropUnlessResumed { nav.navigate("help") }, onLicenses = dropUnlessResumed { nav.navigate("licenses") }, onCalibration = dropUnlessResumed { nav.navigate("calibration") }) }
         composable("diagnosis") { DiagnosisScreen(onBack = { pop() }) }
+        composable("calibration") { CalibrationScreen(onBack = { pop() }) }
         composable("help") { HelpScreen(onBack = { pop() }) }
         composable("licenses") { LicensesScreen(onBack = { pop() }) }
     }

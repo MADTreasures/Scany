@@ -11,6 +11,7 @@
 #include "recon/scan_store.h"
 #include "recon/tracker.h"
 #include "recon/tsdf.h"
+#include "sensor/board_calib.h"
 #include "sensor/markers.h"
 #include "sensor/stereo.h"
 #include "usb/otter.h"
@@ -68,6 +69,11 @@ class ScannerSession {
   void rewind(int n);
   void setControl(const std::string& key, float v);
   Json calibratePlane();
+  Json boardCommand(const std::string& c, const Json& a);
+  Json boardStatus();
+  void boardFrame(const ImageU16& raw, const Bundle& b);
+  void loadCorrection();                  // unter cfgMu_
+  std::string serial() const;
   Json diagDump(const std::string& dir);
 
   void onFrame(usb::StreamId s, usb::FramePtr f);
@@ -173,6 +179,22 @@ class ScannerSession {
   std::atomic<int> led_{-1};
   int lastBundleSeq_ = 0;
   usb::FramePtr lastRaw_[3];
+
+  // Kalibrierung mit der Punkteplatte. corr_/lawBase_ unter cfgMu_, der Rest unter boardMu_ (cfgMu_ > boardMu_)
+  struct Board {
+    std::vector<BoardView> views;
+    size_t step = 0; int have = 0;
+    std::string hint; bool good = false;
+    float distance = 0, tilt = 0; int dots = 0;
+    std::vector<Vec2f> seen;
+    std::optional<BoardView> last; double lastT = 0, tLook = 0;
+    std::optional<BoardResult> result;
+  };
+  DepthLaw lawBase_;
+  DepthCorrection corr_;
+  std::atomic<bool> boardOn_{false};
+  std::mutex boardMu_;
+  Board board_;
 
   std::thread proc_, ctl_, storeTh_;
 };

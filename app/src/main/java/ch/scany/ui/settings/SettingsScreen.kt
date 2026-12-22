@@ -33,15 +33,15 @@ import kotlinx.coroutines.withContext
 data class AboutInfo(val app: String, val core: String, val threads: Int)
 
 @Composable
-fun SettingsScreen(onBack: () -> Unit, onDiagnosis: () -> Unit, onHelp: () -> Unit, onLicenses: () -> Unit) {
+fun SettingsScreen(onBack: () -> Unit, onDiagnosis: () -> Unit, onHelp: () -> Unit, onLicenses: () -> Unit, onCalibration: () -> Unit = {}) {
     val s = LocalContext.current.scany.settings
     val prefs by s.prefs.collectAsStateWithLifecycle()
     val core by produceState("…") { value = withContext(Dispatchers.Default) { runCatching { Native.version() }.getOrElse { "nicht geladen" } } }
-    SettingsScreenContent(prefs, AboutInfo(BuildConfig.VERSION_NAME, core, Runtime.getRuntime().availableProcessors()), { p -> s.update { p } }, { s.updateScan(ScanConfig()) }, onBack, onDiagnosis, onHelp, onLicenses)
+    SettingsScreenContent(prefs, AboutInfo(BuildConfig.VERSION_NAME, core, Runtime.getRuntime().availableProcessors()), { p -> s.update { p } }, { s.updateScan(ScanConfig()) }, onBack, onDiagnosis, onHelp, onLicenses, onCalibration)
 }
 
 @Composable
-fun SettingsScreenContent(p: AppPrefs, about: AboutInfo, onChange: (AppPrefs) -> Unit, onResetScan: () -> Unit, onBack: () -> Unit, onDiagnosis: () -> Unit, onHelp: () -> Unit, onLicenses: () -> Unit) {
+fun SettingsScreenContent(p: AppPrefs, about: AboutInfo, onChange: (AppPrefs) -> Unit, onResetScan: () -> Unit, onBack: () -> Unit, onDiagnosis: () -> Unit, onHelp: () -> Unit, onLicenses: () -> Unit, onCalibration: () -> Unit = {}) {
     var reset by remember { mutableStateOf(false) }
     Page("Einstellungen", onBack) {
         Panel(Modifier.fillMaxWidth()) {
@@ -58,6 +58,7 @@ fun SettingsScreenContent(p: AppPrefs, about: AboutInfo, onChange: (AppPrefs) ->
         Panel(Modifier.fillMaxWidth()) {
             SectionTitle("Allgemein")
             LinkRow(Icons.Rounded.Cable, "Anschluss und Strom", "Hub, Kabel, Samsung-Hinweise, LED-Anzeige", onHelp)
+            LinkRow(Icons.Rounded.GridOn, "Kalibrierung", "Mit der mitgelieferten Platte, Schritt für Schritt", onCalibration)
             LinkRow(Icons.Rounded.Troubleshoot, "Diagnose", "Geräteinformationen, Genauigkeit prüfen, Protokoll", onDiagnosis)
             LinkRow(Icons.Rounded.RestartAlt, "Scan-Vorgaben zurücksetzen", "Modus, Auflösung und Bildrate auf Standard", { reset = true })
             LinkRow(Icons.Rounded.Gavel, "Lizenzen", "Verwendete freie Software", onLicenses)

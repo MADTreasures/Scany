@@ -93,6 +93,7 @@ mit `type` ∈ "freeform","plane","bore","shaft","sphere","cone","fillet","circl
 | `project` | `points:[[x,y,z]…]` | `{points:[[px,py,sichtbar 0/1]…]}` für Compose-Beschriftungen |
 | `clip` | `enabled`,`n`,`d` (nur Anzeige: Schnittebene) | – |
 | `screenshot` | `path` (PNG), `w`,`h` | `{ok}` (wird beim nächsten Zeichnen erzeugt) |
+| `inset` | `top`,`bottom` (Pixel, von Leisten verdeckt) – Modell wird im freien Bereich zentriert | – |
 | `follow` | `mode`: "free"\|"scanner" (beim Scannen der Scannerlage folgen) | – |
 
 ## Scanner (`Native.scanner*`)
@@ -110,6 +111,10 @@ Erneute Verbindung nach Trennung: altes Handle mit `{"cmd":"handover"}` siehe un
 | `scan.rewind` | `frames` – letzte Schlüsselbilder zurücknehmen |
 | `set` | `key`,`value` – Regler aus `info.controls` ("irExposure","irGain","irAuto","colorExposure","colorAuto","colorGain","wbAuto","wb","fillLight","led") |
 | `calibrate.plane` | – misst eine Ebene (Wand/Platte vor dem Scanner) → `{rms, distance, scaleHint}` Genauigkeitsprüfung |
+| `board.start` | Kalibrierung mit der Punkteplatte beginnen (schaltet Kameras und Werkswerte ein); Aufnahmen entstehen von selbst |
+| `board.status` | → `{active,done,step,steps,have,need,text,direction,target,hint,good,distance,tilt,dots,seen:[x0,y0,…] (0..1 im Farbbild)}` |
+| `board.solve` | `pitch` (mm, 0 = unbekannt) → `{ok,message,absolute,pitchMeasured,pitch,scaleBefore,scaleAfter (%),flatBefore,flatAfter (mm)}` |
+| `board.apply` / `board.cancel` / `board.reset` | speichern (`calibration.json`, je Seriennummer und Tiefenquelle) / verwerfen / Werkswerte. Gespeichertes steht in `info.board` |
 | `mirror` | `value`: "auto"\|"on"\|"off" |
 | `diag.dump` | `dir` – Rohbilder, Deskriptoren, Kalibrierdaten, Protokoll für die Fehlersuche → `{files:[…]}` |
 

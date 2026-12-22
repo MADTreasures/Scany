@@ -6,7 +6,7 @@
 #include <numeric>
 
 namespace scany {
-std::vector<Marker2D> detectMarkers(const ImageU8& g, float rMin, float rMax) {
+std::vector<Marker2D> detectMarkers(const ImageU8& g, float rMin, float rMax, size_t maxCount) {
   std::vector<Marker2D> out;
   const int w = g.w, h = g.h;
   if (w < 32 || h < 32) return out;
@@ -68,7 +68,7 @@ std::vector<Marker2D> detectMarkers(const ImageU8& g, float rMin, float rMax) {
     out.push_back({(float)mx, (float)my, (float)std::sqrt(a * b), (float)(in - ringSum / 24)});
   }
   std::sort(out.begin(), out.end(), [](auto& p, auto& q) { return p.quality > q.quality; });
-  if (out.size() > 60) out.resize(60);
+  if (out.size() > maxCount) out.resize(maxCount);
   return out;
 }
 

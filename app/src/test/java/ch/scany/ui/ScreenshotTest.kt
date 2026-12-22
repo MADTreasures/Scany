@@ -30,6 +30,11 @@ import ch.scany.ui.scan.ScanScreenContent
 import ch.scany.ui.scan.ScanUiState
 import ch.scany.ui.scan.SetupScreenContent
 import ch.scany.ui.settings.AboutInfo
+import ch.scany.ui.settings.BoardOutcome
+import ch.scany.ui.settings.BoardProgress
+import ch.scany.ui.settings.BoardSaved
+import ch.scany.ui.settings.CalibrationScreenContent
+import ch.scany.ui.settings.CalibrationUiState
 import ch.scany.ui.settings.DiagnosisScreenContent
 import ch.scany.ui.settings.DiagnosisUiState
 import ch.scany.ui.settings.HelpScreenContent
@@ -113,4 +118,11 @@ class ScreenshotTest {
         DiagnosisScreenContent(DiagnosisUiState(log = List(9) { "12:04:0$it.210  App: Schnittstelle $it beansprucht" }, plane = PlaneResult(.043, 231.6, "Messung in Ordnung")), connected,
             UsbSummary(0x2BC5, 0x06DA, 0x0310, 0x0100, 896, listOf(UsbSummary.Interface(0, 0, 14, 1, 1, "Video-Steuerung"), UsbSummary.Interface(1, 0, 14, 2, 1, "Video-Datenstrom"))), powered, {}, {}, {}, {})
     }
+
+    @Composable private fun Calib(u: CalibrationUiState) = CalibrationScreenContent(u, frames().images.getValue(PreviewKind.Color), connected, powered, {}, {}, {}, {}, {}, {}, {})
+    private val board = BoardProgress(1, 8, 1, 3, "Etwas weiter weg: Abstand 25 cm", "Weiter weg gehen", false, 214.0, 3.2, 117, FloatArray(2 * 117) { val k = it / 2; if (it % 2 == 0) .2f + (k % 13) * .05f else .15f + (k / 13) * .085f }, false)
+    @Test @Config(qualifiers = TALL) fun calibration_intro() = shot("kalibrierung_start") { Calib(CalibrationUiState(saved = BoardSaved("22. Dezember 2026", .41, .02, false))) }
+    @Test @Config(qualifiers = TALL) fun calibration_capture() = shot("kalibrierung_aufnahme") { Calib(CalibrationUiState(progress = board)) }
+    @Test @Config(qualifiers = TALL) fun calibration_evaluate() = shot("kalibrierung_auswerten") { Calib(CalibrationUiState(progress = board.copy(step = 8, done = true))) }
+    @Test @Config(qualifiers = TALL) fun calibration_result() = shot("kalibrierung_ergebnis") { Calib(CalibrationUiState(progress = board.copy(step = 8, done = true), outcome = BoardOutcome(true, "", true, 9.041, 9.0, .455, .018, .061, .024))) }
 }
