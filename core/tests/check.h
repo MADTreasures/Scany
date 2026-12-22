@@ -18,7 +18,7 @@ struct Reg { Reg(const char* n, std::function<void()> f) { all().push_back({n, f
 #define CHECK_NEAR(a, b, eps) do { double a_ = (a), b_ = (b); if (!(std::fabs(a_ - b_) <= (eps))) { chk::fails()++; \
   printf("  FEHLER %s:%d: %s = %.9g, erwartet %.9g +- %g\n", __FILE__, __LINE__, #a, a_, b_, (double)(eps)); } } while (0)
 #define TEST_MAIN() int main(int argc, char** argv) { int ran = 0; for (auto& t : chk::all()) { \
-  if (argc > 1 && std::string(t.name).find(argv[1]) == std::string::npos) continue; ran++; \
+  if (argc > 1 && std::string(t.name).find(argv[1]) == std::string::npos) { continue; } ran++; \
   int before = chk::fails(); auto t0 = std::chrono::steady_clock::now(); \
   try { t.fn(); } catch (const std::exception& e) { chk::fails()++; printf("  AUSNAHME in %s: %s\n", t.name, e.what()); } \
   double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); \
