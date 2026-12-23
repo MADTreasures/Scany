@@ -72,6 +72,18 @@ void flipGrey(const uint8_t* src, int w, int h, ImageU8& out, bool flip) {
   parallelFor(h, 32, [&](size_t y) { const uint8_t* s = src + y * w; uint8_t* o = out.row((int)y); for (int x = 0; x < w; x++) o[x] = s[w - 1 - x]; });
 }
 
+void flipGreyShift(const uint8_t* src, int w, int h, ImageU8& out, bool flip, int dy) {
+  if (dy == 0) return flipGrey(src, w, h, out, flip);
+  if (out.w != w || out.h != h || out.ch != 1) out = ImageU8(w, h);
+  parallelFor(h, 32, [&](size_t y) {
+    uint8_t* o = out.row((int)y);
+    int sy = (int)y + dy;
+    if (sy < 0 || sy >= h) { memset(o, 0, w); return; }
+    const uint8_t* s = src + (size_t)sy * w;
+    if (flip) for (int x = 0; x < w; x++) o[x] = s[w - 1 - x]; else memcpy(o, s, w);
+  });
+}
+
 void filterDepth(ImageU16& raw, const DepthLaw& law, const RigModel& m, const DepthFilter& f) {
   const int w = raw.w, h = raw.h;
   // zulässiger Rohwertbereich

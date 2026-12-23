@@ -51,6 +51,124 @@ RigModel strided(const RigModel& m, int k) {
   return r;
 }
 
+namespace {
+/// Mittel über k x k Pixel
+void shrink(const ImageU8& in, int k, ImageU8& out) {
+  int w = in.w / k, h = in.h / k;
+  out = ImageU8(w, h);
+  parallelFor(h, 16, [&](size_t y) {
+    uint8_t* o = out.row((int)y);
+    for (int x = 0; x < w; x++) {
+      int s = 0;
+      for (int j = 0; j < k; j++) { const uint8_t* r = in.row((int)y * k + j) + x * k; for (int i = 0; i < k; i++) s += r[i]; }
+      o[x] = (uint8_t)((s + k * k / 2) / (k * k));
+    }
+  });
+}
+struct Win { float mean, inv; };   // inv = 1/sqrt(Σ(x-mean)²), 0 bei zu wenig Kontrast
+Win winStat(const ImageU8& im, int x, int y, int r, float minStd) {
+  int s = 0, q = 0; const int n = (2 * r + 1) * (2 * r + 1);
+  for (int j = -r; j <= r; j++) { const uint8_t* p = im.row(y + j) + x; for (int i = -r; i <= r; i++) { s += p[i]; q += p[i] * p[i]; } }
+  float var = q - (float)s * s / n;
+  return {(float)s / n, var > minStd * minStd * n ? 1.f / std::sqrt(var) : 0.f};
+}
+float zncc(const ImageU8& a, int ax, int ay, const Win& wa, const ImageU8& b, int bx, int by, int r, float minStd) {
+  Win wb = winStat(b, bx, by, r, minStd);
+  if (wb.inv == 0) return -1;
+  int s = 0; const int n = (2 * r + 1) * (2 * r + 1);
+  for (int j = -r; j <= r; j++) { const uint8_t *p = a.row(ay + j) + ax, *q = b.row(by + j) + bx; for (int i = -r; i <= r; i++) s += p[i] * q[i]; }
+  return (s - n * wa.mean * wb.mean) * wa.inv * wb.inv;
+}
+}  // namespace
+
+StereoProbe probeStereo(const ImageU8& ref, const ImageU8& other, const RigModel& m, float zMin, float zMax, bool mirrored, bool rows) {
+  StereoProbe out;
+  if (ref.w != other.w || ref.h != other.h || ref.w < 160 || !(m.baselineFocal > 0)) return out;
+  const int k = std::max(1, ref.w / 320), R = 3;
+  ImageU8 a, b;
+  shrink(ref, k, a); shrink(other, k, b);
+  const int w = a.w, h = a.h;
+  // Disparität in verkleinerten Pixeln; z = unendlich entspricht -dispOffset
+  const float bf = m.baselineFocal / k, off = m.dispOffset / k;
+  const int dLo = (int)std::floor(-off) - 1, dHi = std::min((int)std::ceil(bf / (0.55f * zMin) - off) + 1, w);
+  const int sgn = mirrored ? -1 : 1;     // gespiegelt: x(other) = x(ref) + D
+  struct Hit { int x, y, d; float sub; };
+  const int step = 3, rowsN = (h - 2 * R - 2) / step;
+  std::vector<std::vector<Hit>> hits(std::max(0, rowsN));
+  std::vector<int> cand(std::max(0, rowsN), 0);
+  parallelFor(std::max(0, rowsN), 2, [&](size_t ri) {
+    const int y = R + 1 + (int)ri * step;
+    std::vector<float> sc(dHi - dLo + 1);
+    for (int x = R + 1; x < w - R - 1; x += step) {
+      Win wa = winStat(a, x, y, R, 5.f);
+      if (wa.inv == 0) continue;
+      cand[ri]++;
+      float best = -1, second = -1; int bd = 0;
+      for (int d = dLo; d <= dHi; d++) {
+        int xo = x - sgn * d;
+        float s = xo < R || xo >= w - R ? -1.f : zncc(a, x, y, wa, b, xo, y, R, 5.f);
+        sc[d - dLo] = s;
+        if (s > best) { best = s; bd = d; }
+      }
+      if (best < 0.8f) continue;
+      for (int d = dLo; d <= dHi; d++) if (std::abs(d - bd) > 1 && sc[d - dLo] > second) second = sc[d - dLo];
+      if (best - second < 0.12f) continue;
+      float sub = 0;
+      if (bd > dLo && bd < dHi) { float l = sc[bd - 1 - dLo], r = sc[bd + 1 - dLo], den = l - 2 * best + r; if (l > -1 && r > -1 && den < -1e-6f) sub = std::clamp(0.5f * (l - r) / den, -0.5f, 0.5f); }
+      hits[ri].push_back({x, y, bd, sub});
+    }
+  });
+  std::vector<Hit> all; std::vector<float> zs;
+  for (size_t i = 0; i < hits.size(); i++) { out.candidates += cand[i]; all.insert(all.end(), hits[i].begin(), hits[i].end()); }
+  out.matched = (int)all.size();
+  if (out.candidates < 30) return out;
+  out.coverage = (float)out.matched / out.candidates;
+  int nIn = 0, nNear = 0, nFar = 0;
+  for (auto& q : all) {
+    float d = q.d + q.sub + off, z = d > 0.05f ? bf / d : 1e9f;
+    if (q.d + q.sub > 1.15f * off + 1) out.decisive++;
+    zs.push_back(z);
+    (z < zMin ? nNear : z > zMax ? nFar : nIn)++;
+  }
+  if (!all.empty()) {
+    out.inRange = (float)nIn / all.size(); out.tooNear = (float)nNear / all.size(); out.tooFar = (float)nFar / all.size();
+    std::nth_element(zs.begin(), zs.begin() + zs.size() / 2, zs.end()); out.zMedian = zs[zs.size() / 2];
+  }
+  if (rows && all.size() >= 30) {
+    // Zeilenversatz in voller Auflösung: um die grobe Zuordnung herum in x und y suchen
+    const int Rf = 5, W = ref.w, H = ref.h;
+    std::vector<float> dys(all.size(), NAN);
+    parallelFor(all.size(), 16, [&](size_t i) {
+      const Hit& q = all[i];
+      int x = q.x * k + k / 2, y = q.y * k + k / 2, d = (int)std::lround((q.d + q.sub) * k);
+      if (x < Rf + 1 || y < Rf + 4 || x >= W - Rf - 1 || y >= H - Rf - 4) return;
+      Win wa = winStat(ref, x, y, Rf, 4.f);
+      if (wa.inv == 0) return;
+      float col[7]; float best = -1; int by = 0;
+      for (int dy = -3; dy <= 3; dy++) {
+        float bs = -1;
+        for (int dx = -k - 1; dx <= k + 1; dx++) { int xo = x - sgn * d + dx; if (xo < Rf || xo >= W - Rf) continue; bs = std::max(bs, zncc(ref, x, y, wa, other, xo, y + dy, Rf, 4.f)); }
+        col[dy + 3] = bs;
+        if (bs > best) { best = bs; by = dy; }
+      }
+      if (best < 0.7f) return;
+      float sub = 0;
+      if (by > -3 && by < 3) { float l = col[by + 2], r = col[by + 4], den = l - 2 * best + r; if (l > -1 && r > -1 && den < -1e-6f) sub = std::clamp(0.5f * (l - r) / den, -0.5f, 0.5f); }
+      else return;                                        // Maximum am Rand: unzuverlässig
+      dys[i] = by + sub;
+    });
+    std::vector<float> v;
+    for (float d : dys) if (!std::isnan(d)) v.push_back(d);
+    out.rowSamples = (int)v.size();
+    if (v.size() >= 20) {
+      std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end()); out.rowOffset = v[v.size() / 2];
+      for (auto& d : v) d = std::fabs(d - out.rowOffset);
+      std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end()); out.rowSpread = v[v.size() / 2];
+    }
+  }
+  return out;
+}
+
 void StereoMatcher::compute(const ImageU8& ref, const ImageU8& other, const RigModel& m, const StereoOptions& o, ImageU16& out) {
   const int W = ref.w, H = ref.h, w = W / 2, h = H / 2;
   const int st = std::max(1, o.step);
@@ -60,7 +178,9 @@ void StereoMatcher::compute(const ImageU8& ref, const ImageU8& other, const RigM
   // Suchbereich in halben Pixeln
   float dNear = m.baselineFocal / o.zMin - m.dispOffset, dFar = m.baselineFocal / o.zMax - m.dispOffset;
   int d0 = (int)std::floor(std::min(dNear, dFar) / 2) - 1, d1 = (int)std::ceil(std::max(dNear, dFar) / 2) + 1;
-  d0 = std::max(d0, -w / 4); d1 = std::min(d1, w - 2 * R - 2);
+  // Beide Richtungen: Beim Otter sind die Bildausschnitte gegeneinander versetzt (Nahbereich um die halbe Bildbreite), die
+  // gemessene Verschiebung ist deshalb im ganzen Arbeitsbereich negativ.
+  d0 = std::max(d0, -(w - 2 * R - 2)); d1 = std::min(d1, w - 2 * R - 2);
   if (d1 <= d0) { std::fill(out.px.begin(), out.px.end(), 0); coverage_ = 0; return; }
   const int D = d1 - d0 + 1;
   if (best_.w != w || best_.h != h) { best_ = ImageF(w, h); bestR_ = ImageF(w, h); disp_ = Image<int32_t>(w, h); dispR_ = Image<int32_t>(w, h); sub_ = ImageF(w, h); }
@@ -258,7 +378,8 @@ void StereoMatcher::compute(const ImageU8& ref, const ImageU8& other, const RigM
         score = cAI / std::sqrt(std::max(1e-3f, cII * cAA));
       }
       if (!ok || score < o.minScore) continue;
-      float fix = d * kStereoFix;
+      // Ausgabe ist die wahre Disparität bf/z (gemessene plus Versatz): so bleiben auch Werte jenseits des Abgleichabstands (d < 0) darstellbar
+      float fix = (d + m.dispOffset) * kStereoFix;
       if (fix < 1 || fix > 65534) continue;
       dst[x / st] = (uint16_t)std::lround(fix);
       cnt++; ssum += score;

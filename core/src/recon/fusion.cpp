@@ -10,6 +10,7 @@
 #include "io/mesh_io.h"
 #include "recon/tracker.h"
 #include "reg/registration.h"
+#include "sensor/camera.h"
 #include "sensor/depth.h"
 
 namespace scany {
@@ -168,7 +169,7 @@ FuseResult fuseScan(const std::string& dir, const FuseOptions& o, const Progress
     float q = std::clamp(rd.frames[i].fitness * 1.2f, 0.3f, 1.f);
     in.weight = q;
     if (useColor && !fd.jpeg.empty()) {
-      rgb = jpegDecode(fd.jpeg.data(), fd.jpeg.size(), 3, 1);
+      rgb = decodeColor(rig, fd.jpeg.data(), fd.jpeg.size(), 3, 1);
       if (!rgb.empty()) {
         if (rig.w >= 1000) { downsampleDepth(fd.raw, law, 2, zh); registerColor(zh, camH, rgb, reg); } else registerColor(z, rig, rgb, reg);
         in.rgb = &reg;

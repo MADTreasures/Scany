@@ -31,7 +31,9 @@ struct FactoryCalib {
   bool valid() const { return !cameras.empty(); }
 };
 
-enum class StreamId : int { Depth = 0 /*Schnittstelle 1: Tiefe bzw. rechtes IR*/, Ir = 1 /*3: linkes IR*/, Color = 2 /*5*/ };
+/// Depth = Videoschnittstelle 1: Tiefenbild des Chips bzw. im Stereo-Betrieb das zweite Infrarotbild („IR rechts“).
+/// Ir = Videoschnittstelle 3: Infrarotbild der Bezugskamera („IR links“) – für sie gelten die Werks-Kameradaten.
+enum class StreamId : int { Depth = 0, Ir = 1, Color = 2 /*Schnittstelle 5*/ };
 
 struct StreamPlan { StreamConfig depth, ir, color; };
 
@@ -56,6 +58,10 @@ class Otter {
   /// true = umgeschaltet, false = war schon aktiv. Wirft, wenn es die Betriebsart nicht gibt.
   bool selectMode(const std::string& range, const std::string& kind);
   bool hasMode(const std::string& range, const std::string& kind) const;
+  /// Gerät liefert in den „Binocular“-Betriebsarten zwei Infrarotbilder; die Tiefe rechnet dann die App (wie die Originalsoftware).
+  bool hasBinocular() const { return hasMode("", "Binocular"); }
+  /// Zuletzt gelesener Wert einer Eigenschaft (nur die bei identify() abgefragten); fehlt sie, def.
+  int propValue(uint32_t id, int def = -1) const { auto it = props_.find(id); return it == props_.end() ? def : it->second.cur; }
   FactoryCalib readCalibration();
 
   void start(const StreamPlan& p, FrameCb f);

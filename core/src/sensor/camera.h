@@ -21,8 +21,11 @@ struct RigModel {
   float baselineFocal = 0;                // unit*Basis*Brennweite (mm*px): z = bf / (Disparität + dispOffset)
   float dispOffset = 0;
   float dispScale = 1;                    // Bildbreite relativ zur Auflösung, für die bf und dispOffset gelten (nur Stereo)
-  bool mirrored = false;                  // Rohbild musste gespiegelt werden, um ins Arbeitssystem zu kommen
+  float dispUnit = 1;                     // Einheit der Werksliste: Basis in dispUnit mm, Versatz in Pixeln der Breite 1280*dispUnit
+  bool mirrored = false;                  // Infrarot-/Tiefenbilder werden gespiegelt, um ins Arbeitssystem zu kommen
+  bool colorFlip = false;                 // Farbbilder werden nach dem Dekodieren gespiegelt (Arbeitssystem = Werkssystem des Scanners)
   std::string source;                     // "Werkskalibrierung" oder Hinweis
+  int record = -1;                        // verwendeter Kameradatensatz des Scanners
 
   RigModel scaled(float s) const;         // nur Tiefenteil skaliert (Pixelmitten auf ganzen Zahlen)
   Vec3f backproject(float u, float v, float z) const { return {(u - cx) / fx * z, (v - cy) / fy * z, z}; }
@@ -33,8 +36,12 @@ struct RigModel {
 };
 
 /// Baut das Modell aus der Werkskalibrierung für die verwendeten Bildgrössen. Wirft scany::Error, wenn Daten unbrauchbar sind.
-/// chip: Tiefe kommt vom Tiefenchip (Rohbild = Wirklichkeit). Stereo: IR-Rohbilder sind gespiegelt (= Werkssystem).
-RigModel buildRig(const usb::FactoryCalib& f, int depthW, int depthH, int colorW, int colorH);
+/// Die Werksdaten gelten für die Infrarotbilder, wie der Scanner sie liefert; das Farbbild liegt dazu seitenverkehrt (am Otter
+/// mit echten Aufnahmen nachgemessen). natural = true: Arbeitssystem ist das Farbbild, Infrarot-/Tiefenbilder werden gespiegelt.
+/// natural = false: Arbeitssystem ist das Werkssystem, stattdessen wird das Farbbild gespiegelt (colorFlip).
+RigModel buildRig(const usb::FactoryCalib& f, int depthW, int depthH, int colorW, int colorH, bool natural = true);
+/// Farbbild eines Scans dekodieren (JPEG) und, falls das Modell es verlangt (colorFlip), spiegeln.
+ImageU8 decodeColor(const RigModel& m, const uint8_t* jpeg, size_t n, int channels, int scaleDenom = 1);
 DepthLaw chipLaw(const RigModel& m, usb::Fmt fmt);
 constexpr float kStereoFix = 32;          // Festkomma der Stereo-Disparität
 DepthLaw stereoLaw(const RigModel& m);

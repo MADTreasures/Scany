@@ -79,8 +79,13 @@ fun guidance(s: ScanUiState): Guidance? {
         else -> null
     }
     val noDepth = st.coverage < .04f
+    // Der Kern weiss genauer, warum keine Tiefe entsteht (zu nah für die gewählte Objektgrösse, Muster nicht auswertbar …)
+    val hint = st.depthHint.takeIf { it.isNotBlank() }?.let { h ->
+        val title = when { h.startsWith("Zu nah") -> "Zu nah"; h.startsWith("Zu weit") -> "Zu weit weg"; h.startsWith("Kein Objekt") -> "Kein Objekt im Messbereich"; else -> "Keine Tiefe" }
+        Guidance(title, h, if (h.startsWith("Kein Objekt")) Tone.Warn else Tone.Bad)
+    }
     return when (s.phase) {
-        ScanPhase.Preview -> near ?: when {
+        ScanPhase.Preview -> hint ?: near ?: when {
             noDepth -> Guidance("Kein Objekt im Messbereich", "Scanner auf das Objekt richten.${range()}", Tone.Warn)
             slightly != null -> slightly
             else -> Guidance("Bereit", "Abstand passt. Mit Start beginnen – am Bildschirm oder mit der Taste am Scanner.", Tone.Good)

@@ -68,6 +68,8 @@ data class ScanStatus(
     val keyframes: Int = 0, val frames: Int = 0, val points: Long = 0, val triangles: Long = 0,
     val size: List<Float> = listOf(0f, 0f, 0f), val voxel: Float = 0f, val markers: Int = 0,
     val irExposure: Float = -1f, val irGain: Float = -1f, val coverage: Float = 1f, val depthSource: String = "",
+    /** Klartext des Kerns, warum gerade keine Tiefe entsteht (leer = nichts Besonderes). */
+    val depthHint: String = "",
     val buttons: List<Pair<Int, Long>> = emptyList(),
     val memoryMb: Float = 0f, val usbErrors: Int = 0, val warnings: List<String> = emptyList(),
 ) {
@@ -84,6 +86,7 @@ data class ScanStatus(
                 keyframes = o.optInt("keyframes"), frames = o.optInt("frames"), points = o.optLong("points"), triangles = o.optLong("triangles"),
                 size = if (z != null && z.length() == 3) List(3) { z.optDouble(it, 0.0).toFloat() } else listOf(0f, 0f, 0f),
                 voxel = f("voxel"), markers = o.optInt("markers"), irExposure = f("irExposure", -1.0), irGain = f("irGain", -1.0), coverage = f("coverage", 1.0), depthSource = o.optString("depthSource"),
+                depthHint = if (o.isNull("depthHint")) "" else o.optString("depthHint"),
                 buttons = o.optJSONArray("buttons").objects().map { it.optInt("code") to it.optLong("seq") },
                 memoryMb = f("memoryMb"), usbErrors = o.optInt("usbErrors"), warnings = o.optJSONArray("warnings").strings(),
             )

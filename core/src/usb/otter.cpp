@@ -85,7 +85,7 @@ void Otter::identify() {
   modes_ = xu_->depthModes();
   curMode_ = xu_->currentDepthMode();
   for (auto& m : modes_) LOGI("otter", "Betriebsart %s%s (0x%x)", m.name.c_str(), m.name == curMode_ ? " *" : "", m.option);
-  for (uint32_t id : {PropEmitter, PropStrobe, PropIrFlood, PropRingLed, PropButtonLed, PropFillLight, PropLaserEnable, PropGyroOn, PropAccelOn, PropGyroOdr,
+  for (uint32_t id : {PropIrMirror, PropIrRightMirror, PropEmitter, PropStrobe, PropIrFlood, PropRingLed, PropButtonLed, PropFillLight, PropLaserEnable, PropGyroOn, PropAccelOn, PropGyroOdr,
                       PropAccelOdr, PropGyroRange, PropAccelRange, PropIrAe, PropIrExposure, PropIrGain}) {
     auto p = xu_->getProp(id);
     if (p) { props_[id] = *p; LOGI("otter", "Eigenschaft %u = %d (%d..%d)", id, p->cur, p->min, p->max); }

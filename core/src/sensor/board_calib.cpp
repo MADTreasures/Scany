@@ -97,7 +97,16 @@ std::optional<BoardView> analyseBoard(const ImageF& z, const RigModel& m, const 
   // einzelne Fehlfunde fernab des Rasters nicht mitnehmen: nur Punkte mit ähnlicher Grösse und Nachbarn
   std::vector<float> rs; for (auto& q : d) rs.push_back(q.r); std::nth_element(rs.begin(), rs.begin() + rs.size() / 2, rs.end()); const float rm = rs[rs.size() / 2];
   std::vector<Marker2D> g;
-  for (auto& q : d) { if (q.r > 2.6f * rm || q.r < 0.45f * rm) continue; int near = 0; for (auto& p : d) if (&p != &q && std::hypot(p.u - q.u, p.v - q.v) < 9 * rm) near++; if (near >= 2) g.push_back(q); }
+  // Massstab ist der übliche Abstand zum nächsten Nachbarn (nicht die Punktgrösse: Platten mit kleinen Punkten und weitem Raster,
+  // wie die des CR-Scan Otter, fielen sonst ganz heraus). Deutlich grössere Punkte sind Orientierungsmarken neben dem Raster.
+  std::vector<float> nn(d.size(), 1e9f);
+  for (size_t i = 0; i < d.size(); i++) for (size_t j = 0; j < d.size(); j++) if (i != j) nn[i] = std::min(nn[i], std::hypot(d[i].u - d[j].u, d[i].v - d[j].v));
+  std::vector<float> ns = nn; std::nth_element(ns.begin(), ns.begin() + ns.size() / 2, ns.end()); const float dm = ns[ns.size() / 2];
+  for (auto& q : d) {
+    if (q.r > 1.3f * rm || q.r < 0.45f * rm) continue;
+    int near = 0; for (auto& p : d) if (&p != &q && std::hypot(p.u - q.u, p.v - q.v) < 1.7f * dm) near++;
+    if (near >= 2) g.push_back(q);
+  }
   if (g.size() < 9) return no("Zu wenige Punkte erkannt: Platte näher an die Bildmitte, Spiegelungen vermeiden");
   for (auto& q : g) for (int k = 0; k < K; k++) hi[k] = std::max(hi[k], q.u * dirU(k) + q.v * dirV(k));
   struct S { double x, y, r; };

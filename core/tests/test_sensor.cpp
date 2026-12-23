@@ -35,7 +35,7 @@ TEST(rig_model_geometry) {
   // z = bf/(disp+off): Disparität 100 px
   float z = 30 * 1100 / 112.5f;
   CHECK_NEAR(l10.z(400), z, 1e-3); CHECK_NEAR(l14.z(6408), z, 1e-3);
-  CHECK_NEAR(stereoLaw(m).z(100 * 32), z, 1e-3);
+  CHECK_NEAR(stereoLaw(m).z((uint16_t)std::lround(112.5 * 32)), z, 1e-3);     // Rohwert = wahre Disparität (gemessen + Versatz)
   // gespiegeltes Werkssystem und Arbeitssystem müssen denselben Farbpunkt treffen
   Vec3f p(21, -13, 250), q(-21, -13, 250);
   Mat3f R; R = Eigen::AngleAxisf(0.01f, Vec3f(0.2f, 1, 0.1f).normalized());

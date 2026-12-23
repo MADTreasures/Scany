@@ -274,18 +274,27 @@ void GyroAid::learn(const Mat3f& camDelta, double t0, double t1) {
   if (sv[1] < 0.03 * sv[0]) return;                       // Bewegung nur um eine Achse: Lage noch unbestimmt
   Mat3d Cp = V * Vec3d(1, 1, det).asDiagonal() * U.transpose();
   double qp = (sv[0] + sv[1] + det * sv[2]) / e2_;        // Übereinstimmung mit echter Drehung (1 = perfekt)
-  // Gespiegelte Bilder: Drehvektoren hängen über eine Drehspiegelung zusammen
+  // Linkshändige Sensorachsen: Die Drehvektoren hängen über eine Drehspiegelung zusammen (ein gespiegeltes Kamerabild
+  // erzeugt das NICHT – Drehvektoren sind Pseudovektoren). Dann gilt Kamera-Drehvektor = -C' * Sensor-Drehvektor mit echter Drehung C'.
   double qm = (sv[0] + sv[1] - det * sv[2]) / e2_;
-  mirrored_ = sv[2] > 0.03 * sv[0] && qm > 0.93 && qm > qp + 0.05;
-  if (qp > 0.93) { C_ = Cp.cast<float>(); if (!ready_) LOGI("imu", "Einbaulage des Bewegungssensors bestimmt (Güte %.3f)", qp); ready_ = true; }
-  else if (qp < 0.8) ready_ = false;
+  const bool left = sv[2] > 0.03 * sv[0] && qm > 0.93 && qm > qp + 0.05;
+  if (left) {
+    Mat3d Cm = V * Vec3d(1, 1, -det).asDiagonal() * U.transpose();
+    C_ = (-Cm).cast<float>();
+    if (!ready_ || !mirrored_) LOGI("imu", "Einbaulage des Bewegungssensors bestimmt (linkshändige Achsen, Güte %.3f)", qm);
+    mirrored_ = true; ready_ = true;
+  } else if (qp > 0.93) {
+    C_ = Cp.cast<float>();
+    if (!ready_ || mirrored_) LOGI("imu", "Einbaulage des Bewegungssensors bestimmt (Güte %.3f)", qp);
+    mirrored_ = false; ready_ = true;
+  } else if (std::max(qp, qm) < 0.8) ready_ = false;
 }
 bool GyroAid::predict(double t0, double t1, Mat3f& R) const {
   if (!ready_) return false;
   Mat3f Rs;
   if (!rotation(t0, t1, Rs)) return false;
   std::lock_guard<std::mutex> l(mu_);
-  R = C_ * Rs * C_.transpose();
+  R = mirrored_ ? Mat3f(C_ * Rs.transpose() * C_.transpose()) : Mat3f(C_ * Rs * C_.transpose());
   return true;
 }
 }  // namespace scany

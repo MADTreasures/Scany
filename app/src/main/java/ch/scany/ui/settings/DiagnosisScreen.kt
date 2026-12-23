@@ -185,7 +185,8 @@ fun DiagnosisScreenContent(ui: DiagnosisUiState, c: ConnectionState, usb: UsbSum
             LogView(ui.log)
             Spacer(Modifier.height(14.dp))
             PrimaryButton("Diagnosepaket erstellen", onPackage, Modifier.fillMaxWidth(), Icons.Rounded.Share, enabled = ui.busy == null)
-            Hint("Enthält Protokoll, USB-Daten und einige Rohbilder des Scanners. Du entscheidest, mit wem du es teilst.", Modifier.padding(top = 8.dp))
+            Hint("Dauert etwa 30 Sekunden: Scany schaltet alle Betriebsarten des Scanners einmal durch und nimmt je ein Rohbild auf. Richte den Scanner so lange ruhig auf ein Objekt in etwa 25 cm Abstand, am besten mit etwas gedruckter Schrift im Bild. " +
+                "Das Paket enthält Protokoll, USB-Daten, Kalibrierdaten und diese Rohbilder. Du entscheidest, mit wem du es teilst.", Modifier.padding(top = 8.dp))
         }
         ui.busy?.let { BusyCard(it) }
     }

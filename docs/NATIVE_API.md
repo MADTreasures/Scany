@@ -115,11 +115,11 @@ Erneute Verbindung nach Trennung: altes Handle mit `{"cmd":"handover"}` siehe un
 | `board.status` | → `{active,done,step,steps,have,need,text,direction,target,hint,good,distance,tilt,dots,seen:[x0,y0,…] (0..1 im Farbbild)}` |
 | `board.solve` | `pitch` (mm, 0 = unbekannt) → `{ok,message,absolute,pitchMeasured,pitch,scaleBefore,scaleAfter (%),flatBefore,flatAfter (mm)}` |
 | `board.apply` / `board.cancel` / `board.reset` | speichern (`calibration.json`, je Seriennummer und Tiefenquelle) / verwerfen / Werkswerte. Gespeichertes steht in `info.board` |
-| `mirror` | `value`: "auto"\|"on"\|"off" |
-| `diag.dump` | `dir` – Rohbilder, Deskriptoren, Kalibrierdaten, Protokoll für die Fehlersuche → `{files:[…]}` |
+| `mirror` | `value`: "auto"\|"on"\|"off". "auto"/"off": gerechnet wird im System des Farbbildes (seitenrichtig). "on": im Werkssystem der Infrarotkameras, das Ergebnis ist dazu seitenverkehrt. Startet die Vorschau neu; während eines Scans wirkungslos |
+| `diag.dump` | `dir` – Deskriptoren, Kalibrierdaten, Protokoll und Rohbilder für die Fehlersuche → `{files:[…]}`. Ohne laufenden Scan schaltet der Kern dabei jede Betriebsart einmal ein (nah/fern × Stereo/Chip), liest ihre Werksdaten und sichert ein gleichzeitig aufgenommenes Rohbild je Kamera (`nah_stereo_…`, `fern_chip_…`); danach läuft die Vorschau wie zuvor. Dauert bis etwa 30 s |
 
 `scannerStatus(h)` (10 Hz abfragen) →
-`{state:"connecting"|"ready"|"starting"|"preview"|"scanning"|"paused"|"error"|"lost", error, model, fpsDepth, fpsColor, fpsIr, fpsTrack, dropped, mbps, distance (mm, Mitte), distanceState:-2..2 (−2 viel zu nah, 0 optimal, 2 viel zu weit), rangeMin, rangeMax, tracking:"none"|"good"|"weak"|"lost", trackHint, fitness, keyframes, frames, points, triangles, size:[x,y,z], voxel, markers, irExposure, irGain, imu, coverage (0..1 gültige Tiefenpixel), depthSource, mode, buttons:[{code,seq}], memoryMb, usbErrors, warnings:[…]}`
+`{state:"connecting"|"ready"|"starting"|"preview"|"scanning"|"paused"|"error"|"lost", error, model, fpsDepth, fpsColor, fpsIr, fpsTrack, dropped, mbps, distance (mm, Mitte), distanceState:-2..2 (−2 viel zu nah, 0 optimal, 2 viel zu weit), rangeMin, rangeMax, tracking:"none"|"good"|"weak"|"lost", trackHint, fitness, keyframes, frames, points, triangles, size:[x,y,z], voxel, markers, irExposure, irGain, imu, coverage (0..1 gültige Tiefenpixel), depthSource ("stereo"\|"chip"), depthHint (Klartext, warum gerade keine Tiefe entsteht, z. B. „Zu nah …“; fehlt, wenn nichts Besonderes vorliegt), stereoLayout (0..3: Lage des zweiten Infrarotbildes), stereoConfirmed, stereoRows (ausgeglichener Zeilenversatz), mode, buttons:[{code,seq}], memoryMb, usbErrors, warnings:[…]}`
 
 `scannerPreview(h, kind, bitmap)`: kind 0 Farbe, 1 Infrarot, 2 Tiefe (Falschfarben) in eine ARGB_8888-Bitmap (beliebige Größe, 16:10) → laufende Bildnummer, −1 = kein Bild.
 

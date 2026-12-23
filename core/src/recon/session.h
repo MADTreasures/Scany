@@ -73,6 +73,11 @@ class ScannerSession {
   Json boardStatus();
   void boardFrame(const ImageU16& raw, const Bundle& b);
   void loadCorrection();                  // unter cfgMu_
+  void setStereoGrid();                   // unter cfgMu_: Raster des Stereo-Ergebnisses aus rigRaw_ und der Bildlage
+  void probePair(const uint8_t* a, const uint8_t* b, int w, int h);   // unter cfgMu_, Verarbeitungsthread
+  void checkChipFlip(const ImageU16& raw, const ImageU8& ir);        // unter cfgMu_, Verarbeitungsthread
+  void saveScannerJson();
+  std::string depthHint() const;
   std::string serial() const;
   Json diagDump(const std::string& dir);
 
@@ -101,8 +106,24 @@ class ScannerSession {
   ScanConfig cfg_;
   ScanProfile prof_{};
   bool stereo_ = false;                   // aktive Tiefenquelle
+  /// Lage der beiden Infrarotbilder zueinander, wie der Scanner sie liefert (Bezug = Videoschnittstelle 3).
+  /// sign 0: x(andere) - x(Bezug) = Disparität (erwartet), 1: umgekehrt. flipOther: zweites Bild ist zum ersten seitenverkehrt.
+  /// dy: Zeilenversatz des zweiten Bildes. known: in dieser Sitzung an echten Bildern bestätigt.
+  struct PairCfg { int sign = 0, flipOther = 0, dy = 0; bool known = false; };
+  PairCfg pair_;                          // unter cfgMu_
+  bool workNatural_ = true;               // Arbeitssystem = Farbbild (Infrarot/Tiefe werden gespiegelt); sonst Werkssystem
+  int chipFlip_ = -1, chipVotes_ = 0;     // Chip-Tiefe liegt wie das IR-Bild (0) oder seitenverkehrt dazu (1); -1 noch offen
+  double probeT_ = 0, pairLogT_ = 0, pairStatT_ = 0;
+  std::atomic<double> tDepthOk_{0};       // letzter Zeitpunkt mit brauchbarer Tiefe
+  std::atomic<int> rangeHint_{0};         // aus der Schnellprobe: -1 Objekt zu nah, +1 zu weit, 0 unbekannt/passt
+  std::atomic<bool> noMatch_{false};      // Infrarotmuster sichtbar, aber die beiden Bilder passen nirgends zusammen
+  std::atomic<float> probeZ_{0};          // mittlerer Abstand laut Schnellprobe (mm), 0 = unbekannt
+  mutable std::mutex prefMu_;             // schützt preferred_ und pairSaved_ (Blatt-Sperre)
   std::string preferred_;                 // gemerkte funktionierende Quelle
+  std::map<std::string, PairCfg> pairSaved_;   // je Betriebsart
   std::atomic<int> mirror_{-1};                       // -1 automatisch, 0 aus, 1 ein
+  // Bildpaar-Zeitabstände (frMu_)
+  double pairPeriod_ = 1 / 15.0, pairDtSum_ = 0, pairDtMax_ = 0; long pairN_ = 0, pairMiss_ = 0; double pairPtsSum_ = 0;
   std::atomic<bool> streaming_{false}, run_{true};
   double streamT0_ = 0;
   int fallback_ = 0;                      // schon versuchte Umschaltungen

@@ -140,7 +140,7 @@ private fun Advanced(c: ScanConfig, external: Boolean, set: (ScanConfig) -> Unit
             Spacer(Modifier.height(8.dp))
             SectionTitle("Tiefenquelle")
             Segmented(listOf("auto" to "Auto", "chip" to "Chip", "stereo" to "Stereo"), c.depthSource, { set(c.copy(depthSource = it)) })
-            Hint(when (c.depthSource) { "chip" -> "Tiefe wird im Scanner berechnet. Entlastet das Handy."; "stereo" -> "Tiefe wird auf dem Handy aus beiden Infrarotbildern berechnet. Mehr Details, mehr Rechenleistung."; else -> "Scany wählt die beste verfügbare Quelle." }, Modifier.padding(top = 8.dp))
+            Hint(when (c.depthSource) { "chip" -> "Tiefe wird im Scanner berechnet. Beim Otter nur eine Ausweichlösung."; "stereo" -> "Tiefe wird auf dem Handy aus den beiden Infrarotkameras berechnet. Beim Otter der übliche Weg."; else -> "Empfohlen. Beim Otter rechnet das Handy die Tiefe aus den beiden Infrarotkameras." }, Modifier.padding(top = 8.dp))
             Spacer(Modifier.height(16.dp))
             SectionTitle("Bildrate")
             Segmented(listOf(0 to "Auto", 15 to "15 Bilder/s", 30 to "30 Bilder/s"), c.fps, { set(c.copy(fps = it)) })
@@ -148,7 +148,7 @@ private fun Advanced(c: ScanConfig, external: Boolean, set: (ScanConfig) -> Unit
             Spacer(Modifier.height(16.dp))
             SectionTitle("Spiegelung")
             Segmented(listOf("auto" to "Auto", "off" to "Aus", "on" to "Ein"), c.mirror, { set(c.copy(mirror = it)) })
-            Hint("Nur ändern, wenn Scans seitenverkehrt erscheinen, zum Beispiel Schrift.", Modifier.padding(top = 8.dp))
+            Hint("Nur ändern, wenn Scans seitenverkehrt erscheinen, zum Beispiel Schrift: «Ein» spiegelt das Ergebnis.", Modifier.padding(top = 8.dp))
         }
     }
 }

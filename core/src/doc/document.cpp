@@ -17,6 +17,7 @@
 #include "io/mesh_io.h"
 #include "recon/fusion.h"
 #include "recon/scan_store.h"
+#include "sensor/camera.h"
 #include "sensor/markers.h"
 #include "reg/registration.h"
 
@@ -281,7 +282,7 @@ void textureFromScan(Mesh& M, const Eigen::Affine3f& fromScan, const std::string
   auto load = [&](int k) {
     FrameData fd;
     if (!rd.read(rd.frames[use[k]], fd, false, true) || fd.jpeg.empty()) return ImageU8();
-    ImageU8 src = jpegDecode(fd.jpeg.data(), fd.jpeg.size(), 3, 1);
+    ImageU8 src = decodeColor(g, fd.jpeg.data(), fd.jpeg.size(), 3, 1);
     if (src.empty() || src.w != g.cw || src.h != g.ch) return ImageU8();
     ImageU8 out(g.cw, g.ch, 3);
     parallelFor(out.h, 16, [&](size_t yy) {

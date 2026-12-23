@@ -7,6 +7,7 @@
 #include <mutex>
 #include <thread>
 
+#include "otter_fixture.h"
 #include "usb/otter.h"
 namespace mock {
 using namespace scany;
@@ -69,8 +70,12 @@ class MockOtter : public Transport {
   int payload = 12288;
   std::string mode = "Close_range_mode Default";
   std::vector<std::string> modeNames{"Close_range_mode Default", "Long_range_mode Default", "Close_range_mode Binocular", "Long_range_mode Binocular"};
-  std::map<uint32_t, int> props{{3, 0}, {164, 1}, {192, 0}, {2019, 0}, {2020, 0}, {2021, 7}, {2022, 7}, {2023, 7}, {2024, 2}};
+  std::map<uint32_t, int> props{{3, 0}, {18, 1}, {112, 1}, {164, 1}, {192, 0}, {2019, 0}, {2020, 0}, {2021, 7}, {2022, 7}, {2023, 7}, {2024, 2}};
   Bytes depthCalib, cameraParams, d2c;
+  /// Wie der echte Otter: Tiefengesetz und Farbprofile hängen von der aktiven Betriebsart ab (Nahbereich: eigene Werte).
+  bool real = false;
+  Bytes depthCalibClose, d2cClose, profiles4035;
+  std::map<std::string, int> modeFlags;
   std::vector<uint32_t> forbidden;     // protokollierte unzulässige Zugriffe
   bool busyOnce = true, unplugged = false, fast = false;
   int modeSwitches = 0, haltClears = 0;
@@ -137,11 +142,12 @@ class MockOtter : public Transport {
   std::deque<Bytes> hidOut;
   void sendHid(Bytes b) { std::lock_guard<std::mutex> l(mu); hidOut.push_back(std::move(b)); }
 
-  static Bytes modeEntry(const std::string& n) {
+  Bytes modeEntry(const std::string& n) const {
     Bytes e(52, 0);
     for (int i = 0; i < 16; i++) e[i] = (uint8_t)(n[i % n.size()] * 7 + i);
     memcpy(&e[16], n.data(), std::min<size_t>(n.size(), 31));
-    e[48] = n.find("Close_range_mode Default") == 0 ? 8 : 0;
+    auto it = modeFlags.find(n);
+    e[48] = it != modeFlags.end() ? (uint8_t)it->second : n.find("Close_range_mode Default") == 0 ? 8 : 0;
     return e;
   }
 
@@ -203,6 +209,11 @@ class MockOtter : public Transport {
       case 29: { auto& l = list(a); if (l.empty()) status = 2; else { p16(r, a == 4026 ? 1 : 0); p32(r, (uint32_t)l.size()); } break; }
       case 30: { auto& l = list(a); uint32_t o = g32(b + 12), n = g32(b + 16); if (o + n > l.size()) status = 1; else r.assign(l.begin() + o, l.begin() + o + n); break; }
       case 31: break;
+      // ältere Lesefolge (17/18/19) und Kalibrierspeicher (25): nur lesend, der Nachbau kennt die Liste 4035
+      case 17: { auto& l = list(a); if (l.empty()) status = 2; else p32(r, (uint32_t)l.size()); break; }
+      case 18: { auto& l = list(a); uint32_t o = g32(b + 12), n = g32(b + 16); if (o + n > l.size()) status = 1; else r.assign(l.begin() + o, l.begin() + o + n); break; }
+      case 19: break;
+      case 25: status = 2; break;
       default: forbidden.push_back(op); status = 2;
     }
     reply.clear();
@@ -215,9 +226,11 @@ class MockOtter : public Transport {
   Bytes& list(uint32_t id) {
     static Bytes none; static Bytes modes;
     if (id == 4034) { modes.clear(); for (auto& n : modeNames) { auto e = modeEntry(n); modes.insert(modes.end(), e.begin(), e.end()); } return modes; }
-    if (id == 4026) return depthCalib;
+    const bool close = real && mode.find("Close_range") == 0;
+    if (id == 4026) return close ? depthCalibClose : depthCalib;
     if (id == 4027) return cameraParams;
-    if (id == 4024) return d2c;
+    if (id == 4024) return close ? d2cClose : d2c;
+    if (id == 4035) return profiles4035;
     return none;
   }
   int xuGet(uint8_t* b, int len) {
@@ -250,5 +263,23 @@ inline void setCalibration(MockOtter& m, float baseline = 30, float focal = 1100
   m.cameraParams = c;
   Bytes p; p16(p, 1280); p16(p, 720); p16(p, 1280); p16(p, 800); p.push_back(1); p.push_back(0); pf(p, 1.f); p16(p, 0); p16(p, -40 & 0xffff); p16(p, 0); p16(p, -40 & 0xffff);
   m.d2c = p;
+}
+/// Verhält sich wie der echte CR-Scan Otter (Firmware 1.1.6): fünf Betriebsarten, „Close_range_mode Binocular“ beim Anstecken,
+/// echte Kameradaten und Farbprofile; das Tiefengesetz des Fernbereichs stammt vom echten Gerät, das des Nahbereichs von einem Schwestergerät.
+inline void setOtterCalibration(MockOtter& m) {
+  using namespace fixture;
+  m.real = true;
+  m.modeNames = {"Close_range_mode Binocular", "Long_range_mode Binocular", "Close_range_mode Default", "Long_range_mode Default", "Grid_of_Dots Calibration"};
+  m.modeFlags = {{"Close_range_mode Binocular", 0x0a}, {"Long_range_mode Binocular", 0x2a}, {"Close_range_mode Default", 0x08}, {"Long_range_mode Default", 0x28}, {"Grid_of_Dots Calibration", 0x0e}};
+  m.mode = "Close_range_mode Binocular";
+  m.depthCalib.assign(kDepthLong, kDepthLong + sizeof kDepthLong);
+  m.cameraParams.assign(kCameras, kCameras + sizeof kCameras);
+  m.d2c.assign(kProfilesLong, kProfilesLong + sizeof kProfilesLong);
+  // Nahbereich: Basis 50,09 mm und Versatz 640 px (Werte eines anderen Geräts dieser Baureihe, dort am echten Scanner gemessen)
+  Bytes d; p32(d, 1); pf(d, 50.0866f); pf(d, 123.56f); pf(d, 1578.8927f); pf(d, 1.f); pf(d, 640.f); p32(d, 0);
+  m.depthCalibClose = d;
+  m.d2cClose = m.d2c;
+  for (size_t o = 0; o + 22 <= m.d2cClose.size(); o += 22) m.d2cClose[o + 9] = 2;
+  for (int i = 0; i < 4; i++) { Bytes e{(uint8_t)(i < 2 ? 6 : 7), 0, 0, 0, 1, 0, 0, 0}; p32(e, i % 2 ? 640 : 1280); p32(e, i % 2 ? 400 : 800); p32(e, 30); m.profiles4035.insert(m.profiles4035.end(), e.begin(), e.end()); }
 }
 }  // namespace mock

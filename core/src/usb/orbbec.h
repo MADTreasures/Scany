@@ -12,6 +12,7 @@
 namespace scany::usb {
 
 enum Prop : uint32_t {
+  PropIrMirror = 18, PropIrRightMirror = 112,   // nur gelesen (Diagnose); die Bildlage bestimmt die App aus den Bildern
   PropEmitter = 3, PropSync = 5, PropStrobe = 151, PropIrFlood = 157, PropRingLed = 164, PropButtonLed = 183, PropFillLight = 192, PropLaserEnable = 239,
   PropColorAe = 2000, PropGyroOn = 2019, PropAccelOn = 2020, PropGyroOdr = 2021, PropAccelOdr = 2022, PropGyroRange = 2023, PropAccelRange = 2024,
   PropIrAe = 2025, PropIrExposure = 2026, PropIrGain = 2027,
@@ -19,6 +20,7 @@ enum Prop : uint32_t {
 enum StructId : uint32_t {
   StructVersion = 1000, StructTemperature = 1003, StructDepthMode = 1043,
   ListModes = 4034, ListProfiles = 4035, ListDepthCalib = 4026, ListCameraParams = 4027, ListD2C = 4024,
+  ListImuCalib = 4036, ListRectify = 4037, ListDualCamera0 = 4045, ListDualCamera1 = 4046, ListDualCamera2 = 4047, ListIrTransform = 4059, ListModesV2 = 4077,
 };
 
 struct PropValue { int cur = 0, max = 0, min = 0, def = 0, step = 1; };
@@ -40,6 +42,10 @@ class OrbbecXu {
   std::optional<std::vector<uint8_t>> getStruct(uint32_t id);
   std::optional<std::vector<uint8_t>> getStructV11(uint32_t id, uint16_t* ver = nullptr);
   std::optional<std::vector<uint8_t>> readList(uint32_t id, uint16_t* cmdVer = nullptr);
+  /// Rohdaten über die ältere Befehlsfolge 17/18/19 (so liest die Originalsoftware u. a. die Liste 4035). Nur lesend.
+  std::optional<std::vector<uint8_t>> readRaw(uint32_t id, int* status = nullptr);
+  /// Liest einen Bereich des Kalibrierspeichers (nur lesend, nur für das Diagnosepaket). Leer, wenn der Scanner ablehnt.
+  std::optional<std::vector<uint8_t>> readFlash(uint32_t addr, uint32_t bytes, int* status = nullptr);
 
   std::optional<DeviceVersion> version();
   std::vector<DepthMode> depthModes();

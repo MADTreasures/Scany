@@ -55,7 +55,12 @@ ScanProfile profileFor(const ScanConfig& c) {
 ScannerSession::ScannerSession(std::string w) : work_(std::move(w)) {
   if (!work_.empty()) {
     std::string s = readFile(work_ + "/scanner.json");
-    if (!s.empty()) try { Json j = Json::parse(s); preferred_ = j["source"].s(); mirror_ = j["mirror"].i(-1); } catch (const std::exception&) {}
+    if (!s.empty()) try {
+      // Einträge der Version 1.0.0 (ohne Kennzahl) gelten nicht mehr: dort bedeuteten Tiefenquelle und Spiegelung etwas anderes
+      Json j = Json::parse(s);
+      if (j["v"].i() >= 2) { preferred_ = j["source"].s(); mirror_ = j["mirror"].i(-1); }
+      if (j["v"].i() >= 2 && j.has("pair")) for (auto& e : j["pair"].fields()) { PairCfg c; c.sign = e.second["sign"].i() ? 1 : 0; c.flipOther = e.second["flipOther"].i() ? 1 : 0; c.dy = std::clamp(e.second["dy"].i(), -3, 3); pairSaved_[e.first] = c; }
+    } catch (const std::exception&) {}
   }
   prof_ = profileFor(cfg_);
   proc_ = std::thread([this] { procLoop(); });
@@ -178,8 +183,10 @@ Json ScannerSession::command(const std::string& c, const Json& a) {
   if (c.rfind("board.", 0) == 0) return boardCommand(c, a);
   if (c == "mirror") {
     std::string v = a["value"].s("auto");
-    mirror_ = v == "on" ? 1 : v == "off" ? 0 : -1;
-    Json j = Json::object(); j["source"] = preferred_; j["mirror"] = mirror_.load(); std::string s = j.dump(); if (!work_.empty()) writeFile(work_ + "/scanner.json", s.data(), s.size());
+    const int m = v == "on" ? 1 : v == "off" ? 0 : -1, old = mirror_.exchange(m);
+    saveScannerJson();
+    // wirkt auf das Arbeitssystem: laufende Vorschau neu aufsetzen (nie mitten in einem Scan)
+    if ((m == 1) != (old == 1) && streaming_ && st_ != St::Scanning && st_ != St::Paused) { stopStreams(); startStreams(); st_ = St::Preview; }
     return ok();
   }
   if (c == "diag.dump") return diagDump(a["dir"].s());
@@ -205,7 +212,11 @@ void ScannerSession::startStreams() {
   try {
     std::string src = cfg_.depthSource;
     if (before == St::Scanning || before == St::Paused) src = stereo_ ? "stereo" : "chip";
-    else if (src == "auto") src = !preferred_.empty() ? preferred_ : "chip";
+    else if (src == "auto") {
+      // Geräte mit „Binocular“-Betriebsarten (Otter) liefern die Tiefe wie in der Originalsoftware aus zwei Infrarotbildern
+      std::string pref; { std::lock_guard<std::mutex> q(prefMu_); pref = preferred_; }
+      src = !pref.empty() ? pref : d->hasBinocular() ? "stereo" : "chip";
+    }
     std::string range = prof_.range, other = range == "Close_range" ? "Long_range" : "Close_range";
     if (src == "chip" && !d->hasMode(range, "Default")) src = "stereo";
     if (src == "stereo" && !d->hasMode(range, "Binocular") && d->hasMode(range, "Default")) src = "chip";
@@ -215,6 +226,9 @@ void ScannerSession::startStreams() {
     else LOGW("scan", "Betriebsart %s/%s fehlt, bleibe bei %s", range.c_str(), kind, d->currentMode().c_str());
     if (d->gone()) throw Error("Der Scanner meldet sich nach dem Umschalten neu an …");
     const bool stereo_ = src == "stereo";
+    // Arbeitssystem: üblich ist das Farbbild; „Spiegelung: Ein“ rechnet im Werkssystem (Ergebnis seitenverkehrt dazu)
+    const bool natural = before == St::Scanning || before == St::Paused ? workNatural_ : mirror_ != 1;
+    const std::string modeName = d->currentMode();
 
     // Ströme wählen
     const auto& vs = d->desc().vss;
@@ -243,24 +257,30 @@ void ScannerSession::startStreams() {
     std::unique_lock<std::mutex> cl(cfgMu_);
     factory_ = std::move(fc);
     this->stereo_ = stereo_;
-    rigRaw_ = buildRig(factory_, p.depth.w, p.depth.h, p.color.w, p.color.h);
+    workNatural_ = natural;
+    // Die Werksdaten gelten für die Bezugskamera: im Stereo-Betrieb das Infrarotbild der Schnittstelle 3
+    const StreamConfig& refCfg = stereo_ ? p.ir : p.depth;
+    rigRaw_ = buildRig(factory_, refCfg.w, refCfg.h, p.color.w, p.color.h, natural);
     if (p.color.fmt == Fmt::Unknown) rigRaw_.hasColor = false;
     if (stereo_) {
-      RigModel s = stereoRig(rigRaw_);
-      rigRaw_ = s;
-      int step = p.depth.w >= 1000 ? 2 : 1;
-      law_ = stereoLaw(s);
-      rigStore_ = s;
-      if (step == 2) { rigStore_.w /= 2; rigStore_.h /= 2; rigStore_.fx /= 2; rigStore_.fy /= 2; rigStore_.cx = (s.cx - 1) / 2; rigStore_.cy = s.cy / 2; }
+      if (!(before == St::Scanning || before == St::Paused)) {
+        std::lock_guard<std::mutex> q(prefMu_);
+        auto it = pairSaved_.find(modeName);
+        pair_ = it != pairSaved_.end() ? it->second : PairCfg{};
+        pair_.known = false;                 // gemerkte Lage gilt als Annahme, bis die Schnellprobe sie bestätigt
+      }
+      rigRaw_ = stereoRig(rigRaw_);
+      law_ = stereoLaw(rigRaw_);
       liveDiv_ = 1;
-      rigLive_ = rigStore_;
+      setStereoGrid();
     } else {
       law_ = chipLaw(rigRaw_, p.depth.fmt);
       rigStore_ = rigRaw_;
       liveDiv_ = p.depth.w >= 1000 ? 2 : 1;
       rigLive_ = rigStore_.scaled(1.f / liveDiv_);
+      rigTrack_ = rigLive_.scaled(0.5f);
+      if (!(before == St::Scanning || before == St::Paused)) { chipFlip_ = -1; chipVotes_ = 0; }
     }
-    rigTrack_ = rigLive_.scaled(0.5f);
     lawBase_ = law_;
     loadCorrection();
     {
@@ -268,13 +288,24 @@ void ScannerSession::startStreams() {
       qd_.clear(); qi_.clear(); qc_.clear();
       streamGen_++;
       dropped_ = 0;
+      pairPeriod_ = 1.0 / std::max(5, std::min(p.depth.fps > 0 ? p.depth.fps : fps, p.ir.fps > 0 ? p.ir.fps : fps));
+      pairDtSum_ = pairDtMax_ = pairPtsSum_ = 0; pairN_ = pairMiss_ = 0;
     }
     covMax_ = 0; mbBytes_ = 0; mbT_ = 0; aeExp_ = 0; aeGain_ = 0;
+    probeT_ = 0; rangeHint_ = 0; noMatch_ = false; probeZ_ = 0;
+    tDepthOk_ = nowSec();
     cl.unlock();
+    if (stereo_) if (auto* x = d->xu()) {
+      // Die Werksdaten gelten für den Auslieferungszustand (Infrarotbilder seitenverkehrt, Eigenschaft 18 = 1). Nur lesen, nie ändern.
+      auto m18 = x->getProp(PropIrMirror), m112 = x->getProp(PropIrRightMirror);
+      LOGI("scan", "Spiegelung der Infrarotbilder laut Scanner: %d / %d", m18 ? m18->cur : -1, m112 ? m112->cur : -1);
+      if (m18 && m18->cur == 0) LOGW("scan", "Der Scanner meldet ungespiegelte Infrarotbilder – ungewöhnlich; falls keine Tiefe entsteht, Scanner neu einstecken");
+    }
     d->start(p, [this](StreamId s, FramePtr f) { onFrame(s, std::move(f)); });
     streaming_ = true;
     streamT0_ = nowSec();
-    LOGI("scan", "Kameras laufen: %s, %s %dx%d@%d", d->currentMode().c_str(), fmtName(p.depth.fmt), p.depth.w, p.depth.h, d->config(StreamId::Depth).fps);
+    LOGI("scan", "Kameras laufen: %s, %s, %s %dx%d@%d, IR %s %dx%d@%d, Arbeitssystem %s", d->currentMode().c_str(), stereo_ ? "Tiefe aus zwei Infrarotbildern" : "Tiefe vom Chip", fmtName(p.depth.fmt), p.depth.w, p.depth.h,
+         d->config(StreamId::Depth).fps, fmtName(p.ir.fmt), p.ir.w, p.ir.h, d->config(StreamId::Ir).fps, natural ? "Farbbild" : "Werkssystem (gespiegelt)");
     if (before != St::Scanning && before != St::Paused) st_ = St::Preview;
     { std::lock_guard<std::mutex> l(uiMu_); error_.clear(); }
   } catch (const std::exception& e) {
@@ -282,6 +313,161 @@ void ScannerSession::startStreams() {
     LOGE("scan", "Start der Kameras fehlgeschlagen: %s", e.what());
     throw;
   }
+}
+/// Ausgabepunkt i des Stereo-Vergleichs liegt bei Vollbild-Pixel step*i; muss das Ergebnis gespiegelt werden, bei step*i + step-1.
+void ScannerSession::setStereoGrid() {
+  const RigModel& s = rigRaw_;
+  const int step = s.w >= 1000 ? 2 : 1;
+  const bool flip = (pair_.sign == 0) != workNatural_;
+  rigStore_ = s;
+  if (step == 2) { rigStore_.w /= 2; rigStore_.h /= 2; rigStore_.fx /= 2; rigStore_.fy /= 2; rigStore_.cx = (s.cx - (flip ? 1 : 0)) / 2; rigStore_.cy = s.cy / 2; }
+  rigLive_ = rigStore_;
+  rigTrack_ = rigLive_.scaled(0.5f);
+}
+void ScannerSession::saveScannerJson() {
+  if (work_.empty()) return;
+  Json j = Json::object(), p = Json::object();
+  {
+    std::lock_guard<std::mutex> q(prefMu_);
+    j["source"] = preferred_;
+    for (auto& e : pairSaved_) { Json c = Json::object(); c["sign"] = e.second.sign; c["flipOther"] = e.second.flipOther; c["dy"] = e.second.dy; p[e.first] = c; }
+  }
+  j["mirror"] = mirror_.load(); j["pair"] = p; j["v"] = 2;
+  std::string t = j.dump(); writeFile(work_ + "/scanner.json", t.data(), t.size());
+}
+/// Wie liegen die beiden Infrarotbilder zueinander? Die Werksdaten sagen es nicht ausdrücklich, also wird es an den Bildern selbst
+/// geprüft: Die Schnellprobe sucht das Punktmuster des Bezugsbildes im zweiten Bild – in der erwarteten Lage und, wenn dort nichts
+/// passt, in den drei anderen denkbaren (Richtung umgekehrt und/oder zweites Bild seitenverkehrt). Läuft nur, bis die Lage bestätigt
+/// ist oder solange trotz sichtbarem Muster keine Tiefe entsteht; dann liefert sie auch den Hinweis „zu nah / zu weit“.
+void ScannerSession::probePair(const uint8_t* A, const uint8_t* B, int w, int h) {
+  const double now = nowSec();
+  const bool starving = now - std::max(tDepthOk_.load(), streamT0_) > 1.2;
+  if (pair_.known && !starving) return;
+  if (now - probeT_ < (pair_.known ? 1.5 : 0.35)) return;
+  probeT_ = now;
+  static thread_local ImageU8 a, b, bf;
+  flipGrey(A, w, h, a, false); flipGreyShift(B, w, h, b, false, pair_.dy);       // mit dem bisher bekannten Zeilenausgleich
+  const float zMin = prof_.zMin * 0.9f, zMax = zCut_ > 0 ? std::min(zCut_, prof_.zMax) : prof_.zMax;
+  StereoProbe r[4]; bool have[4] = {};
+  // Nummer = sign + 2*flipOther. sign 0 heisst: in den gelieferten Bildern gilt x(andere) - x(Bezug) = Disparität.
+  auto run = [&](int i, bool rows) {
+    if ((i & 2) && bf.empty()) flipGreyShift(B, w, h, bf, true, pair_.dy);
+    r[i] = probeStereo(a, (i & 2) ? bf : b, rigRaw_, zMin, zMax, !(i & 1), rows); have[i] = true;
+  };
+  const int cur = pair_.sign + 2 * pair_.flipOther;
+  run(cur, true);
+  // Gute Übereinstimmung in der angenommenen Lage genügt. Liegt das zweite Bild anders herum, liefert nur die andere Spiegelung
+  // Treffer. Die Richtung der Verschiebung ist durch die Anordnung der Kameras festgelegt (Werksdaten); widerlegen können sie
+  // nur Treffer, die in der Gegenrichtung unmöglich wären (Objekte näher als der halbe Abgleichabstand).
+  auto good = [](const StereoProbe& q) { return q.matched >= 120 && q.coverage >= 0.2f; };
+  auto refutes = [&](int i) { return r[i].decisive >= 100 && r[i].decisive >= 3 * std::max(30, r[i ^ 1].decisive); };
+  int best = cur;
+  if (!pair_.known && r[cur].candidates >= 200) {
+    if (!good(r[cur])) {
+      for (int i = 0; i < 4; i++) if (i != cur) run(i, false);
+      const int o0 = cur ^ 2, o1 = cur ^ 3;                               // andere Spiegelung des zweiten Bildes: gleiche / andere Richtung
+      const int mSame = std::max(r[cur].matched, r[cur ^ 1].matched), mOther = std::max(r[o0].matched, r[o1].matched);
+      if (mOther >= 120 && mOther >= 3 * std::max(40, mSame)) best = refutes(o1) ? o1 : o0;
+      else if (refutes(cur ^ 1)) best = cur ^ 1;
+    } else {
+      run(cur ^ 1, false);
+      if (refutes(cur ^ 1)) best = cur ^ 1;
+    }
+    bf = ImageU8();
+  }
+  const bool scanning = st_ == St::Scanning || st_ == St::Paused;
+  if (best != cur) {
+    LOGW("scan", "Infrarotbilder liegen anders als erwartet: Lage %d (%d Treffer, %d eindeutig, von %d) statt %d (%d Treffer, %d eindeutig)%s", best, r[best].matched, r[best].decisive, r[best].candidates, cur, r[cur].matched, r[cur].decisive,
+         scanning ? " – wird nach dem Scan übernommen" : "");
+    if (!scanning) {
+      pair_.sign = best & 1; pair_.flipOther = best >> 1; pair_.dy = 0; pair_.known = false;
+      setStereoGrid();
+      probeT_ = 0;                             // gleich noch einmal mit Zeilenmessung
+    }
+  } else {
+    const StereoProbe& q = r[cur];
+    // Zeilenversatz zwischen den beiden Bildern (am Fernbereich des Otter eine Zeile): gilt, sobald er sich klar messen lässt –
+    // auch wenn die Übereinstimmung seinetwegen noch schwach ist. Gemessen wird der Rest gegenüber dem bisherigen Ausgleich.
+    bool rowsChanged = false;
+    if (!scanning && q.rowSamples >= 60 && q.rowSpread < 0.6f && std::fabs(q.rowOffset) > 0.6f) {
+      const int dy = std::clamp(pair_.dy + (int)std::lround(q.rowOffset), -4, 4);
+      if (dy != pair_.dy) {
+        LOGI("scan", "Zeilenversatz der Infrarotbilder: %d Zeilen (Rest %.2f px, Streuung %.2f, %d Messungen)", dy, q.rowOffset, q.rowSpread, q.rowSamples);
+        pair_.dy = dy; pair_.known = false; rowsChanged = true; probeT_ = 0;
+      }
+    }
+    if (!rowsChanged && good(q) && !pair_.known) {
+      LOGI("scan", "Bildpaar bestätigt: Lage %d, %d Treffer (%d eindeutig) von %d, Abstand im Mittel %.0f mm, Zeilenausgleich %d (Rest %.2f px, Streuung %.2f, %d Messungen)%s", cur, q.matched, q.decisive, q.candidates, q.zMedian, pair_.dy,
+           q.rowOffset, q.rowSpread, q.rowSamples, q.rowSamples >= 60 && q.rowSpread >= 0.6f ? " – Bilder sind nicht zeilengleich, die Tiefe kann lückenhaft sein" : "");
+      pair_.known = true;
+      std::string mode; if (auto d = dev()) mode = d->currentMode();
+      if (!mode.empty()) { { std::lock_guard<std::mutex> g(prefMu_); pairSaved_[mode] = pair_; } saveScannerJson(); }
+    }
+  }
+  // Hinweise für die Anzeige, solange keine Tiefe entsteht
+  const StereoProbe& q = r[best];
+  if (!pair_.known && now - streamT0_ > 2 && now - pairLogT_ > 5 && !starving) {
+    pairLogT_ = now;
+    LOGI("scan", "Bildpaar noch nicht bestätigt (Lage %d: %d Treffer, %d eindeutig, von %d; Abstand %.0f mm)", cur, q.matched, q.decisive, q.candidates, q.zMedian);
+  }
+  if (starving) {
+    if (q.matched >= 80) { rangeHint_ = q.tooNear > 0.6f ? -1 : q.tooFar > 0.6f ? 1 : 0; probeZ_ = q.zMedian; noMatch_ = false; }
+    else {
+      rangeHint_ = 0; probeZ_ = 0;
+      bool all = true; for (int i = 0; i < 4; i++) all = all && have[i];
+      noMatch_ = all && q.candidates >= 400;
+    }
+    if (now - pairLogT_ > 5) {
+      pairLogT_ = now;
+      LOGI("scan", "Keine Tiefe: Probe Lage %d %d/%d Treffer, davor %.0f %%, dahinter %.0f %%, Abstand %.0f mm; andere Lagen %d %d %d %d", best, q.matched, q.candidates, 100 * q.tooNear, 100 * q.tooFar, q.zMedian,
+           have[0] ? r[0].matched : -1, have[1] ? r[1].matched : -1, have[2] ? r[2].matched : -1, have[3] ? r[3].matched : -1);
+    }
+  }
+}
+/// Chip-Tiefe und Infrarotbild müssen gleich liegen: Gültige Tiefe gibt es dort, wo das Punktmuster sichtbar ist. Stimmt die
+/// gespiegelte Maske deutlich besser mit dem hellen Bereich des Infrarotbildes überein, liegt die Tiefe seitenverkehrt.
+void ScannerSession::checkChipFlip(const ImageU16& raw, const ImageU8& ir) {
+  const int gw = 48, gh = 30;
+  if (raw.w < gw * 4 || ir.w < gw * 4) return;
+  float m[gw * gh], v[gw * gh]; double sm = 0, sv = 0;
+  for (int gy = 0; gy < gh; gy++) for (int gx = 0; gx < gw; gx++) {
+    int n = 0, k = 0, t = 0, u = 0;
+    for (int y = gy * raw.h / gh; y < (gy + 1) * raw.h / gh; y += 2) for (int x = gx * raw.w / gw; x < (gx + 1) * raw.w / gw; x += 2) { n++; k += raw.at(x, y) != 0; }
+    for (int y = gy * ir.h / gh; y < (gy + 1) * ir.h / gh; y += 2) for (int x = gx * ir.w / gw; x < (gx + 1) * ir.w / gw; x += 2) { u++; t += ir.at(x, y); }
+    m[gy * gw + gx] = n ? (float)k / n : 0; v[gy * gw + gx] = u ? (float)t / u : 0;
+    sm += m[gy * gw + gx]; sv += v[gy * gw + gx];
+  }
+  sm /= gw * gh; sv /= gw * gh;
+  if (sm < 0.03 || sm > 0.9) return;                      // zu wenig oder überall Tiefe: sagt nichts aus
+  double same = 0, mir = 0, vm = 0, vv = 0;
+  for (int gy = 0; gy < gh; gy++) for (int gx = 0; gx < gw; gx++) {
+    double a = m[gy * gw + gx] - sm, f = m[gy * gw + gw - 1 - gx] - sm, c = v[gy * gw + gx] - sv;
+    same += a * c; mir += f * c; vm += a * a; vv += c * c;
+  }
+  if (vm < 1e-6 || vv < 1e-6) return;
+  same /= std::sqrt(vm * vv); mir /= std::sqrt(vm * vv);
+  if (std::max(same, mir) < 0.3 || std::fabs(same - mir) < 0.2) return;
+  chipVotes_ += mir > same ? 1 : -1;
+  if (std::abs(chipVotes_) < 6) return;
+  if (chipVotes_ > 0 && st_ != St::Scanning && st_ != St::Paused) {
+    // die bisherige Annahme war falsch: ab jetzt anders herum dekodieren
+    chipFlip_ = 1; LOGW("scan", "Chip-Tiefe liegt seitenverkehrt zum Infrarotbild (Übereinstimmung %.2f gegen %.2f) – wird berücksichtigt", mir, same);
+  } else if (chipVotes_ < 0) { chipFlip_ = 0; LOGI("scan", "Chip-Tiefe und Infrarotbild liegen gleich (Übereinstimmung %.2f gegen %.2f)", same, mir); }
+  chipVotes_ = 0;
+}
+/// Klartext, warum gerade keine Tiefe entsteht (leer = kein besonderer Grund bekannt).
+std::string ScannerSession::depthHint() const {
+  if (!streaming_ || nowSec() - std::max(tDepthOk_.load(), streamT0_) < 2.0) return {};
+  char t[200]; const int hint = rangeHint_; const float z = probeZ_;
+  if (hint < 0) {
+    if (!strcmp(prof_.range, "Long_range")) snprintf(t, sizeof t, "Zu nah (etwa %.0f cm). Mindestens %.0f cm Abstand halten oder für kleine Objekte die Grösse «Klein» wählen.", z / 10, prof_.zMin / 10);
+    else snprintf(t, sizeof t, "Zu nah (etwa %.0f cm). Mindestens %.0f cm Abstand halten.", z / 10, prof_.zMin / 10);
+    return t;
+  }
+  if (hint > 0) { snprintf(t, sizeof t, "Zu weit weg (etwa %.0f cm). Höchstens %.0f cm Abstand halten.", z / 10, prof_.zMax / 10); return t; }
+  if (noMatch_) return "Das Punktmuster ist sichtbar, aber die Tiefe lässt sich nicht berechnen. Bitte unter Einstellungen > Diagnose ein Diagnosepaket erstellen.";
+  if (irP98_ < 40) { snprintf(t, sizeof t, "Kein Objekt im Messbereich. Scanner im Abstand von %.0f–%.0f cm auf das Objekt richten.", prof_.optMin / 10, prof_.optMax / 10); return t; }
+  return {};
 }
 void ScannerSession::stopStreams() {
   if (!streaming_) return;
@@ -307,13 +493,20 @@ bool ScannerSession::nextBundle(Bundle& b) {
   if (!frCv_.wait_for(l, std::chrono::milliseconds(100), ready) || !run_ || !ready()) return false;
   b = {};
   if (stereo_) {
+    // Beide Kameras belichten gleichzeitig: zusammen gehört das Paar mit dem kleinsten Zeitabstand (nächster Nachbar).
     double best = 1e9; size_t bi = 0, bj = 0;
     for (size_t i = 0; i < qd_.size(); i++) for (size_t j = 0; j < qi_.size(); j++) { double d = std::fabs(qd_[i]->t - qi_[j]->t) - 1e-4 * i; if (d < best) { best = d; bi = i; bj = j; } }
-    if (best > 0.012) {   // zusammengehöriges Bild noch nicht da
-      if (qd_.size() < 3 || qi_.size() < 3) { l.unlock(); usleep(1500); return false; }
-      if (best > 0.03) { qd_.clear(); qi_.clear(); dropped_++; return false; }
+    const double per = pairPeriod_;
+    if (best > 0.2 * per) {   // zusammengehöriges Bild ist vielleicht noch unterwegs
+      if (qd_.size() < 2 || qi_.size() < 2) { l.unlock(); usleep(1500); return false; }
+      if (best > 0.45 * per) {             // kein Partner: das ältere Einzelbild verwerfen
+        if (qd_.front()->t < qi_.front()->t) qd_.pop_front(); else qi_.pop_front();
+        dropped_++; pairMiss_++;
+        return false;
+      }
     }
     b.depth = qd_[bi]; b.ir = qi_[bj];
+    { double dt = b.depth->t - b.ir->t; pairDtSum_ += dt; pairDtMax_ = std::max(pairDtMax_, std::fabs(dt)); pairPtsSum_ += (double)(int32_t)(b.depth->pts - b.ir->pts); pairN_++; }
     qd_.erase(qd_.begin(), qd_.begin() + bi + 1); qi_.erase(qi_.begin(), qi_.begin() + bj + 1);
   } else {
     b.depth = qd_.back();
@@ -357,21 +550,29 @@ void ScannerSession::process(Bundle& b) {
   float zMax = zCut_ > 0 ? std::min(zCut_, prof.zMax) : prof.zMax;
   DepthFilter df; df.zMin = prof.zMin * 0.9f; df.zMax = zMax;
   if (stereo) {
-    const int w = b.depth->w, h = b.depth->h;
-    if (b.ir->w != w || b.ir->h != h || rigRaw_.w != w) return;
-    flipGrey(b.depth->data.data(), w, h, a8, false);
-    flipGrey(b.ir->data.data(), w, h, b8, false);
+    // A: Bezugskamera (Schnittstelle 3, für sie gelten die Werksdaten), B: zweite Kamera (Schnittstelle 1)
+    const int w = b.ir->w, h = b.ir->h;
+    if (b.depth->w != w || b.depth->h != h || rigRaw_.w != w || b.ir->size < (size_t)w * h || b.depth->size < (size_t)w * h) return;
+    const uint8_t *A = b.ir->data.data(), *B = b.depth->data.data();
+    probePair(A, B, w, h);                       // prüft die Lage der beiden Bilder zueinander, solange sie nicht bestätigt ist
+    const PairCfg pc = pair_;
+    // Der Vergleich erwartet x(Bezug) - x(andere) = Disparität. Das gilt bei sign 0 in den gespiegelten Bildern.
+    const bool mf = pc.sign == 0;
+    flipGrey(A, w, h, a8, mf);
+    flipGreyShift(B, w, h, b8, mf != (pc.flipOther != 0), pc.dy);
     StereoOptions o;
     o.zMin = df.zMin; o.zMax = df.zMax; o.step = w / store.w; o.iterations = 2; o.usePrior = true;
     matcher_.compute(a8, b8, rigRaw_, o, tmp16);
-    bool flip = mirror_ != 1;
+    const bool flip = mf != workNatural_;        // Ergebnis liegt wie die verglichenen Bilder; ins Arbeitssystem bringen
     if (raw.w != tmp16.w || raw.h != tmp16.h) raw = ImageU16(tmp16.w, tmp16.h);
     parallelFor(raw.h, 32, [&](size_t y) { auto* s = tmp16.row((int)y); auto* d = raw.row((int)y); if (flip) for (int x = 0; x < raw.w; x++) d[x] = s[raw.w - 1 - x]; else memcpy(d, s, raw.w * 2); });
-    ir = b8;
+    if (!flip) ir = a8; else flipGrey(A, w, h, ir, workNatural_);
   } else {
-    decodeChipDepth(*b.depth, raw, mirror_ == 1);
+    // Die Chip-Tiefe liegt wie das Infrarotbild im Werkssystem, ausser die Prüfung an den Bildern zeigt das Gegenteil
+    decodeChipDepth(*b.depth, raw, workNatural_ != (chipFlip_ == 1));
     if (raw.w != store.w || raw.h != store.h) return;
-    if (b.ir && b.ir->fmt == Fmt::Grey) flipGrey(b.ir->data.data(), b.ir->w, b.ir->h, ir, true); else ir = ImageU8();
+    if (b.ir && b.ir->fmt == Fmt::Grey) flipGrey(b.ir->data.data(), b.ir->w, b.ir->h, ir, workNatural_); else ir = ImageU8();
+    if (!ir.empty() && chipFlip_ < 0) checkChipFlip(raw, ir);
   }
   if (!boardOn_) corr_.unwarp(raw, store, lawBase_);
   filterDepth(raw, law, store, df);
@@ -387,13 +588,14 @@ void ScannerSession::process(Bundle& b) {
   float cz = 0;
   if (!c.empty()) { std::nth_element(c.begin(), c.begin() + c.size() / 2, c.end()); cz = c[c.size() / 2]; }
   covMax_ = std::max(covMax_, cov);
+  if (cov > 0.02f) { tDepthOk_ = nowSec(); rangeHint_ = 0; noMatch_ = false; }
 
   // Farbe
   std::vector<Vec3f> mk;
   bool haveColor = false;
   const bool wantMarkers = cfg_.track == "marker" || cfg_.track == "hybrid";
   if (b.color && store.hasColor && b.color->fmt == Fmt::Mjpg) {
-    half = jpegDecode(b.color->data.data(), b.color->size, 3, 2);
+    half = decodeColor(store, b.color->data.data(), b.color->size, 3, 2);
     if (!half.empty()) {
       registerColor(zl, live, half, reg, wantMarkers ? &uv : nullptr);
       haveColor = true;
@@ -413,7 +615,8 @@ void ScannerSession::process(Bundle& b) {
     if (!ir.empty()) { pvIr_ = ir; pvNo_[1]++; }
     pvDepth_ = zl; pvNo_[2]++;
     coverage_ = cov; centerZ_ = cz; markersSeen_ = (int)mk.size();
-    distState_ = cov < 0.01f ? 0 : cz < prof.optMin * 0.8f ? -2 : cz < prof.optMin ? -1 : cz > prof.optMax * 1.25f ? 2 : cz > prof.optMax ? 1 : 0;
+    // ohne Tiefe sagt die Schnellprobe, ob das Objekt vor oder hinter dem Messbereich liegt
+    distState_ = cov < 0.01f ? (rangeHint_ < 0 ? -2 : rangeHint_ > 0 ? 2 : 0) : cz < prof.optMin * 0.8f ? -2 : cz < prof.optMin ? -1 : cz > prof.optMax * 1.25f ? 2 : cz > prof.optMax ? 1 : 0;
   }
   if (!ir.empty() && nowSec() - lastAe_ > 0.25) autoExposure(ir);
 
@@ -577,7 +780,6 @@ void ScannerSession::track(TrackFrame& tf, const ImageF& zl, const RigModel& liv
       spin_ = 0.7f * spin_ + 0.3f * (float)(rotAngle(dR) / dt);
       if (!cfg_.turntable && r.fitness > 0.8f && r.weakest > 0.015f) {
         gyro_.learn(dR, tPose_, t);
-        if (gyro_.mirrored()) warn("mirror", "Tiefenbild scheint gespiegelt zu sein – in der Diagnose „Spiegelung“ umschalten", 20);
       }
     } else speed_ = spin_ = 0;
     prevPose_ = pose_; tPrev_ = cont ? tPose_ : 0;
@@ -694,7 +896,6 @@ void ScannerSession::saveJson(bool complete) {
   m["zMin"] = prof_.zMin; m["zMax"] = zCut_ > 0 ? std::min(zCut_, prof_.zMax) : prof_.zMax; m["voxel"] = prof_.finalVoxel; m["liveVoxel"] = prof_.liveVoxel;
   if (auto d = dev()) { m["scanner"] = d->model() ? d->model()->name : ""; m["mode"] = d->currentMode(); }
   RigModel r = rigStore_;
-  r.mirrored = mirror_ == 1;
   std::vector<Keyframe> k;
   { std::lock_guard<std::mutex> s(stMu_); for (auto& f : kfs_) if (f.bytes) k.push_back(f); }
   writer_->flush();
@@ -761,7 +962,7 @@ void ScannerSession::rewind(int n) {
     halveDepth(zl, zt); depthNormals(zt, rigTrack_, nr);
     IntegrateInput in; in.z = &zl; in.n = &nr; in.cam = &rigLive_; in.worldFromCam = k.pose; in.weight = 4; in.maxWeight = 160;
     ImageU8 h;
-    if (!fd.jpeg.empty() && rigLive_.hasColor && !(h = jpegDecode(fd.jpeg.data(), fd.jpeg.size(), 3, 2)).empty()) { registerColor(zl, rigLive_, h, reg); in.rgb = &reg; }
+    if (!fd.jpeg.empty() && rigLive_.hasColor && !(h = decodeColor(rigLive_, fd.jpeg.data(), fd.jpeg.size(), 3, 2)).empty()) { registerColor(zl, rigLive_, h, reg); in.rgb = &reg; }
     vol_->integrate(in, 240000);
     if (useMk) markers_.update(k.markers, k.pose);
   }
@@ -856,19 +1057,23 @@ void ScannerSession::ctlLoop() {
     else if (s == St::Paused) want = 2;
     else if (s == St::Error) want = 6;
     if (want != led && now - ledT > 0.35) { d->setRingLed(want); led = want; ledT = now; }
-    // liefert die gewählte Tiefenquelle nichts, auf die andere umschalten (nur in der Vorschau, nur bei „auto“)
+    // liefert die gewählte Tiefenquelle nichts, auf die andere umschalten (nur ohne laufenden Scan, nur bei „auto“).
+    // Stereo: nur wenn die beiden Bilder trotz sichtbarem Muster in keiner Lage zusammenpassen – steht das Objekt bloss
+    // ausserhalb des Messbereichs, hilft ein Wechsel nicht (dann erscheint der Hinweis „zu nah / zu weit“).
     if (s == St::Preview && streaming_ && cfg_.depthSource == "auto" && fallback_ < 2) {
-      double run = now - streamT0_;
-      auto ds = d->stats(StreamId::Depth);
-      bool noFrames = run > 3.5 && ds.frames == 0;
-      bool noDepth = run > 6 && covMax_ < 0.004f && irP98_ > 70 && irMean_ > 4;
-      if (noFrames || noDepth) {
+      double run = now - streamT0_, dry = now - std::max(tDepthOk_.load(), streamT0_);
+      auto ds = d->stats(StreamId::Depth), is = d->stats(StreamId::Ir);
+      bool noFrames = run > 3.5 && (ds.frames == 0 || (stereo_ && is.frames == 0));
+      bool noDepth = stereo_ ? dry > 8 && noMatch_ : dry > 6 && irP98_ > 70 && irMean_ > 4;
+      std::string other = stereo_ ? "chip" : "stereo";
+      std::string range = prof_.range;
+      bool can = d->hasMode(range, stereo_ ? "Default" : "Binocular") || d->hasMode("", stereo_ ? "Default" : "Binocular");
+      if ((noFrames || noDepth) && can) {
         std::unique_lock<std::mutex> l(opMu_, std::try_to_lock);
         if (l.owns_lock() && st_ == St::Preview && streaming_) {
           fallback_++;
-          std::string other = stereo_ ? "chip" : "stereo";
           LOGW("scan", "Tiefenquelle %s liefert %s – wechsle zu %s", stereo_ ? "stereo" : "chip", noFrames ? "keine Bilder" : "keine Tiefe", other.c_str());
-          preferred_ = other;
+          { std::lock_guard<std::mutex> q(prefMu_); preferred_ = other; }
           try { stopStreams(); startStreams(); } catch (const std::exception& e) { LOGE("scan", "%s", e.what()); }
         }
       }
@@ -878,8 +1083,15 @@ void ScannerSession::ctlLoop() {
       static thread_local std::string saved;
       if (saved != cur && !work_.empty()) {
         std::unique_lock<std::mutex> l(opMu_, std::try_to_lock);
-        if (l.owns_lock()) { saved = preferred_ = cur; Json j = Json::object(); j["source"] = cur; j["mirror"] = mirror_.load(); std::string q = j.dump(); writeFile(work_ + "/scanner.json", q.data(), q.size()); }
+        if (l.owns_lock()) { saved = cur; { std::lock_guard<std::mutex> q(prefMu_); preferred_ = cur; } saveScannerJson(); }
       }
+    }
+    // Zeitabstand der Bildpaare (Stereo) ins Protokoll
+    if (stereo_ && streaming_ && now - pairStatT_ > 10) {
+      pairStatT_ = now;
+      std::lock_guard<std::mutex> l(frMu_);
+      if (pairN_ + pairMiss_ > 0) LOGI("scan", "Bildpaare: %ld, Zeitabstand im Mittel %.1f ms, höchstens %.1f ms, Taktdifferenz %.0f, ohne Partner %ld", pairN_, pairN_ ? 1e3 * pairDtSum_ / pairN_ : 0., 1e3 * pairDtMax_, pairN_ ? pairPtsSum_ / pairN_ : 0., pairMiss_);
+      pairDtSum_ = pairDtMax_ = pairPtsSum_ = 0; pairN_ = pairMiss_ = 0;
     }
     // Sicherung während langer Scans
     if (s == St::Scanning && now - lastSave_ > 15) { std::unique_lock<std::mutex> v(volMu_, std::try_to_lock); if (v.owns_lock()) try { saveJson(false); } catch (const std::exception& e) { v.unlock(); warn("store", e.what(), 10); lastSave_ = now; } }
@@ -913,10 +1125,12 @@ Json ScannerSession::status() {
   }
   j["fpsTrack"] = streaming_ ? fpsTrack_ : 0.f; j["procMs"] = procMs_; j["dropped"] = dropped_; j["mbps"] = mbps_;
   j["distance"] = centerZ_; j["distanceState"] = distState_; j["rangeMin"] = prof_.optMin; j["rangeMax"] = prof_.optMax;
+  if (s == St::Preview || s == St::Scanning) { std::string h = depthHint(); if (!h.empty()) j["depthHint"] = h; }
   static const char* tn[] = {"none", "good", "weak", "lost"};
   j["tracking"] = tn[(int)tr_.load()]; j["fitness"] = fitness_;
   j["voxel"] = prof_.liveVoxel; j["finalVoxel"] = prof_.finalVoxel; j["markers"] = markersSeen_; j["coverage"] = coverage_;
-  j["depthSource"] = stereo_ ? "stereo" : "chip"; j["mode"] = d ? d->currentMode() : ""; j["imu"] = d && d->imuActive(); j["gyro"] = gyro_.ready();
+  j["depthSource"] = stereo_ ? "stereo" : "chip"; j["mode"] = d ? d->currentMode() : "";
+  if (stereo_) { j["stereoLayout"] = pair_.sign + 2 * pair_.flipOther; j["stereoConfirmed"] = pair_.known; j["stereoRows"] = pair_.dy; } j["imu"] = d && d->imuActive(); j["gyro"] = gyro_.ready();
   if (d) { if (auto* c = d->control("irExposure")) j["irExposure"] = c->value; if (auto* c = d->control("irGain")) j["irGain"] = c->value; }
   Json b = Json::array();
   for (auto& x : buttons_) { Json q = Json::object(); q["code"] = x.first; q["seq"] = (int64_t)x.second; b.push(q); }
@@ -1106,7 +1320,7 @@ void ScannerSession::boardFrame(const ImageU16& raw, const Bundle& b) {
   auto say = [&](const std::string& t) { std::lock_guard<std::mutex> l(boardMu_); board_.hint = t; board_.good = false; board_.last.reset(); };
   if (!b.color || b.color->fmt != Fmt::Mjpg) return say("Warte auf das Farbbild …");
   if (std::fabs(b.color->t - b.depth->t) > 0.045) return;
-  ImageU8 g = jpegDecode(b.color->data.data(), b.color->size, 1, 1);
+  ImageU8 g = decodeColor(rigLive_, b.color->data.data(), b.color->size, 1, 1);
   if (g.empty()) return;
   ImageF z; downsampleDepth(raw, lawBase_, liveDiv_, z);
   ImageU8 dummy(8, 8, 3), reg; Image<Vec2f> uv;
@@ -1140,25 +1354,145 @@ void ScannerSession::boardFrame(const ImageU16& raw, const Bundle& b) {
 Json ScannerSession::diagDump(const std::string& dir) {
   mkdir(dir.c_str(), 0775);
   Json files = Json::array();
-  auto put = [&](const std::string& n, const void* d, size_t k) { writeFile(dir + "/" + n, d, k); files.push(dir + "/" + n); };
+  auto put = [&](const std::string& n, const void* d, size_t k) { writeFile(dir + "/" + n, d, k); bool have = false; for (size_t i = 0; i < files.size(); i++) have = have || files[i].s() == dir + "/" + n; if (!have) files.push(dir + "/" + n); };
   if (!rawDesc_.empty()) put("usb_descriptors.bin", rawDesc_.data(), rawDesc_.size());
   std::string txt;
-  if (auto d = dev()) {
+  char line[400];
+  auto d = dev();
+  auto props = [&](OrbbecXu* x) {
+    for (uint32_t id : {(uint32_t)PropIrMirror, (uint32_t)PropIrRightMirror}) { auto v = x->getProp(id); snprintf(line, sizeof line, "Eigenschaft %u = %s\n", id, v ? std::to_string(v->cur).c_str() : "nicht lesbar"); txt += line; }
+  };
+  if (d) {
     txt += d->desc().summary() + "\n";
     txt += "Firmware " + d->version().firmware + " Hardware " + d->version().hardware + " Chip " + d->version().depthChip + " Name " + d->version().name + "\n";
-    for (auto& m : d->modes()) txt += "Betriebsart " + m.name + (m.name == d->currentMode() ? " (aktiv)" : "") + "\n";
+    for (auto& m : d->modes()) { snprintf(line, sizeof line, "Betriebsart %s (Option 0x%02x)%s\n", m.name.c_str(), m.option, m.name == d->currentMode() ? " (aktiv)" : ""); txt += line; }
     for (auto& c : d->controls()) txt += "Regler " + c.key + " = " + std::to_string(c.value) + " (" + std::to_string(c.min) + ".." + std::to_string(c.max) + ")\n";
     for (int i = 0; i < 3; i++) { auto s = d->stats((StreamId)i); txt += "Strom " + std::to_string(i) + ": Bilder " + std::to_string(s.frames) + " fehlerhaft " + std::to_string(s.bad) + " USB-Fehler " + std::to_string(s.urbErrors) + " fps " + std::to_string(s.fps) + "\n"; }
-    if (auto* x = d->xu()) for (uint32_t id : {ListDepthCalib, ListCameraParams, ListD2C, ListModes}) if (auto v = x->readList(id)) put("list_" + std::to_string(id) + ".bin", v->data(), v->size());
+    if (auto* x = d->xu()) { props(x); for (uint32_t id : {ListDepthCalib, ListCameraParams, ListD2C, ListModes}) if (auto v = x->readList(id)) put("list_" + std::to_string(id) + ".bin", v->data(), v->size()); }
   }
-  txt += "Modell " + rigRaw_.toJson() + "\nStatus " + status().dump() + "\n\nProtokoll:\n";
-  uint64_t next = 0;
-  for (auto& s : logLines(0, &next)) txt += s + "\n";
-  put("bericht.txt", txt.data(), txt.size());
+  txt += "Modell " + rigRaw_.toJson() + "\nStatus " + status().dump() + "\n";
+  { std::lock_guard<std::mutex> l(frMu_);
+    snprintf(line, sizeof line, "Bildpaare: %ld, Zeitabstand im Mittel %.2f ms, höchstens %.2f ms, ohne Partner %ld\n", pairN_, pairN_ ? 1e3 * pairDtSum_ / pairN_ : 0., 1e3 * pairDtMax_, pairMiss_); txt += line; }
   FramePtr f[3];
   { std::lock_guard<std::mutex> l(frMu_); for (int i = 0; i < 3; i++) f[i] = lastRaw_[i]; }
-  const char* n[3] = {"strom1_tiefe", "strom3_ir", "strom5_farbe"};
-  for (int i = 0; i < 3; i++) if (f[i]) put(std::string(n[i]) + "_" + fmtName(f[i]->fmt) + "_" + std::to_string(f[i]->w) + "x" + std::to_string(f[i]->h) + (f[i]->fmt == Fmt::Mjpg ? ".jpg" : ".raw"), f[i]->data.data(), f[i]->size);
+  const char* n[3] = {"strom1", "strom3", "strom5"};
+  auto fileName = [&](const std::string& tag, int i, const usb::Frame& fr) { return tag + n[i] + "_" + fmtName(fr.fmt) + "_" + std::to_string(fr.w) + "x" + std::to_string(fr.h) + (fr.fmt == Fmt::Mjpg ? ".jpg" : ".raw"); };
+  for (int i = 0; i < 3; i++) if (f[i]) put(fileName("aktuell_", i, *f[i]), f[i]->data.data(), f[i]->size);
+  auto report = [&] { std::string t = txt + "\nProtokoll:\n"; uint64_t next = 0; for (auto& s : logLines(0, &next)) t += s + "\n"; put("bericht.txt", t.data(), t.size()); };
+  report();
+
+  // Messreihe: jede Betriebsart einmal einschalten, ihre Werksdaten lesen und ein gleichzeitig aufgenommenes Rohbild je Kamera sichern.
+  // Damit lässt sich die Zuordnung der Kameras ohne das Gerät nachrechnen. Nur ohne laufenden Scan.
+  if (d && !d->gone() && d->xu() && st_ != St::Scanning && st_ != St::Paused && !boardOn_) {
+    const bool was = streaming_;
+    const St stBefore = st_;
+    stopStreams();
+    auto* x = d->xu();
+    const bool u3 = d->usb3();
+    const auto& vs = d->desc().vss;
+    auto pick = [&](size_t i, std::initializer_list<Fmt> fm, std::initializer_list<std::pair<int, int>> sizes, int r) {
+      if (i < vs.size()) for (auto& z : sizes) { auto c = UvcStream::choose(vs[i], fm, z.first, z.second, r); if (c.fmt != Fmt::Unknown) return c; }
+      return StreamConfig{};
+    };
+    const char* ranges[2] = {"Close_range", "Long_range"}; const char* kinds[2] = {"Binocular", "Default"};
+    for (int ki = 0; ki < 2; ki++) for (int ri = 0; ri < 2; ri++) {
+      const std::string range = ranges[ri], kind = kinds[ki];
+      if (d->gone()) break;
+      if (!d->hasMode(range, kind)) continue;
+      const std::string tag = std::string(ri ? "fern_" : "nah_") + (ki ? "chip_" : "stereo_");
+      txt += "\n== " + range + " / " + kind + "\n";
+      try {
+        if (d->selectMode(range, kind)) usleep(200000);          // false = war schon aktiv; abgelehnt = Ausnahme
+        txt += "aktiv: " + d->currentMode() + "\n";
+        if (d->currentMode().find(range) == std::string::npos || d->currentMode().find(kind) == std::string::npos) txt += "Achtung: Der Scanner meldet eine andere Betriebsart als gewählt\n";
+        props(x);
+        for (uint32_t id : {ListDepthCalib, ListCameraParams, ListD2C}) {
+          auto v = x->readList(id);
+          if (v) put(tag + "list_" + std::to_string(id) + ".bin", v->data(), v->size()); else { txt += "Liste " + std::to_string(id) + " nicht lesbar\n"; }
+        }
+        FactoryCalib fc = d->readCalibration();
+        for (auto& c : fc.depth) { snprintf(line, sizeof line, "Tiefengesetz: Basis %.4f, z0 %.4f, Brennweite %.4f, Einheit %.4f, Versatz %.2f, ungültig %d\n", c.baseline, c.z0, c.focal, c.unit, c.dispOffset, c.invalidDisp); txt += line; }
+        StreamPlan p;
+        const int fps = u3 ? 15 : 10;
+        if (!ki) {
+          if (u3) { p.depth = pick(0, {Fmt::Grey}, {{1280, 800}, {640, 400}}, fps); p.ir = pick(1, {Fmt::Grey}, {{1280, 800}, {640, 400}}, fps); }
+          else { p.depth = pick(0, {Fmt::Grey}, {{640, 400}, {1280, 800}}, fps); p.ir = pick(1, {Fmt::Grey}, {{640, 400}, {1280, 800}}, fps); }
+        } else {
+          if (u3) p.depth = pick(0, {Fmt::Y14, Fmt::Y10, Fmt::Y16}, {{1280, 800}, {640, 400}}, fps); else p.depth = pick(0, {Fmt::Y14, Fmt::Y10, Fmt::Y16}, {{640, 400}, {1280, 800}}, fps);
+          p.ir = pick(1, {Fmt::Grey}, {{640, 400}, {1280, 800}}, u3 ? fps : 5);
+        }
+        p.color = pick(2, {Fmt::Mjpg}, {{1280, 720}, {1920, 1080}, {640, 360}}, u3 ? fps : 10);
+        if (p.depth.fmt == Fmt::Unknown || p.ir.fmt == Fmt::Unknown) { txt += "Kein passendes Bildformat\n"; continue; }
+        std::mutex mu; std::deque<FramePtr> q[3]; int cnt[3] = {};
+        d->start(p, [&](StreamId si, FramePtr fr) { std::lock_guard<std::mutex> l(mu); auto& v = q[(int)si]; cnt[(int)si]++; v.push_back(std::move(fr)); if (v.size() > 5) v.pop_front(); });
+        // einige Bilder abwarten (die ersten sind oft noch dunkel), höchstens 4 s
+        const double t0 = nowSec();
+        for (;;) {
+          usleep(50000);
+          std::lock_guard<std::mutex> l(mu);
+          const double el = nowSec() - t0;
+          if (d->gone() || el > 4 || (el > 1.3 && cnt[0] >= 8 && cnt[1] >= 8 && (p.color.fmt == Fmt::Unknown || cnt[2] >= 3))) break;
+        }
+        d->stop();
+        FramePtr A, B, C;      // A = Schnittstelle 1, B = Schnittstelle 3, C = Farbe
+        { std::lock_guard<std::mutex> l(mu);
+          double best = 1e9;
+          for (auto& a : q[0]) for (auto& b2 : q[1]) { double dt = std::fabs(a->t - b2->t) - 1e-3 * (a->t - t0); if (dt < best) { best = dt; A = a; B = b2; } }
+          if (!A && !q[0].empty()) A = q[0].back();
+          if (!B && !q[1].empty()) B = q[1].back();
+          double bc = 1e9; const double tr = B ? B->t : A ? A->t : 0;
+          for (auto& c : q[2]) if (std::fabs(c->t - tr) < bc) { bc = std::fabs(c->t - tr); C = c; }
+          snprintf(line, sizeof line, "Bilder in %.1f s: Schnittstelle 1 %d, Schnittstelle 3 %d, Farbe %d\n", nowSec() - t0, cnt[0], cnt[1], cnt[2]); txt += line;
+        }
+        FramePtr fr3[3] = {A, B, C};
+        for (int i = 0; i < 3; i++) if (fr3[i]) {
+          put(fileName(tag, i, *fr3[i]), fr3[i]->data.data(), fr3[i]->size);
+          snprintf(line, sizeof line, "%s: %s %dx%d, %zu Bytes, Zeit %.4f s, Gerätezeit %u, Nummer %llu\n", n[i], fmtName(fr3[i]->fmt), fr3[i]->w, fr3[i]->h, fr3[i]->size, fr3[i]->t - t0, fr3[i]->pts, (unsigned long long)fr3[i]->seq); txt += line;
+        } else { txt += std::string(n[i]) + ": kein Bild\n"; }
+        if (!A || !B) continue;
+        if (!ki) {
+          // Schnellprobe aller vier Lagen der beiden Infrarotbilder
+          if (A->w == B->w && A->h == B->h && (size_t)A->w * A->h <= A->size && (size_t)B->w * B->h <= B->size) {
+            RigModel rg = stereoRig(buildRig(fc, B->w, B->h, p.color.w, p.color.h, true));
+            snprintf(line, sizeof line, "Modell: Datensatz %d, f %.3f, cx %.3f, cy %.3f, bf %.1f, Versatz %.2f\n", rg.record, rg.fx, rg.cx, rg.cy, rg.baselineFocal, rg.dispOffset); txt += line;
+            ImageU8 a, b, bfl; flipGrey(B->data.data(), B->w, B->h, a, false); flipGrey(A->data.data(), A->w, A->h, b, false); flipGrey(A->data.data(), A->w, A->h, bfl, true);
+            const float zMin = ri ? 150 : 90, zMax = ri ? 1500 : 600;
+            for (int i = 0; i < 4; i++) {
+              StereoProbe r = probeStereo(a, (i & 2) ? bfl : b, rg, zMin, zMax, !(i & 1), true);
+              snprintf(line, sizeof line, "Lage %d: %d Treffer (%d eindeutig) von %d, Abstand %.0f mm, davor %.0f %%, dahinter %.0f %%, Zeilenversatz %.2f px (Streuung %.2f, %d Messungen)\n", i, r.matched, r.decisive, r.candidates, r.zMedian,
+                       100 * r.tooNear, 100 * r.tooFar, r.rowOffset, r.rowSpread, r.rowSamples);
+              txt += line;
+            }
+          }
+        } else {
+          ImageU16 raw; int valid = decodeChipDepth(*A, raw, false);
+          std::vector<uint16_t> v; for (int y = 0; y < raw.h; y += 2) for (int xx = 0; xx < raw.w; xx += 2) if (raw.at(xx, y)) v.push_back(raw.at(xx, y));
+          uint16_t med = 0; if (!v.empty()) { std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end()); med = v[v.size() / 2]; }
+          snprintf(line, sizeof line, "Chip-Tiefe: %d gültige Werte (%.1f %%), Rohwert im Mittel %u\n", valid, raw.w ? 100. * valid / (raw.w * raw.h) : 0., med); txt += line;
+        }
+      } catch (const std::exception& e) {
+        txt += std::string("Fehler: ") + e.what() + "\n";
+        try { d->stop(); } catch (...) {}
+      }
+      report();
+    }
+    // weitere Tabellen des Geräts (nur lesend), zuletzt – falls das Gerät sie nicht kennt, sind die Aufnahmen schon gesichert
+    if (!d->gone()) {
+      txt += "\n== Weitere Tabellen\n";
+      for (uint32_t id : {4035u, (uint32_t)ListImuCalib, (uint32_t)ListRectify, (uint32_t)ListDualCamera0, (uint32_t)ListDualCamera1, (uint32_t)ListDualCamera2, (uint32_t)ListIrTransform, (uint32_t)ListModesV2}) {
+        int stc = 0; auto v = x->readRaw(id, &stc);
+        snprintf(line, sizeof line, "Tabelle %u: %s\n", id, v ? (std::to_string(v->size()) + " Bytes").c_str() : ("nicht lesbar (Status " + std::to_string(stc) + ")").c_str()); txt += line;
+        if (v && !v->empty()) put("tabelle_" + std::to_string(id) + ".bin", v->data(), v->size());
+        if (d->gone()) break;
+      }
+      report();
+    }
+    // zurück in den vorherigen Betrieb
+    try {
+      if (was && !d->gone()) { startStreams(); st_ = stBefore == St::Preview ? St::Preview : st_.load(); }
+    } catch (const std::exception& e) { txt += std::string("Neustart der Kameras fehlgeschlagen: ") + e.what() + "\n"; LOGW("scan", "Diagnose: Neustart der Kameras fehlgeschlagen: %s", e.what()); }
+  }
+  report();
   Json r = Json::object(); r["files"] = files;
   return r;
 }

@@ -2,7 +2,7 @@
 
 **Ergebnis: machbar auf Android, nicht auf dem iPhone.** iOS gibt Apps keinen Zugriff auf USB-Geräte dieser Art; Android schon (USB-Host-API, ohne Root).
 
-Stand: 22. Dezember 2026. „Belegt“ heisst: aus Herstellerangaben, USB-Deskriptoren oder quelloffenen Projekten nachvollzogen. **Getestet wurde mit einem Emulator auf USB-Paketebene, nicht mit einem echten Otter.** Was deshalb offen ist, steht unten.
+Stand: 23. Dezember 2026. „Belegt“ heisst: aus Herstellerangaben, USB-Deskriptoren oder quelloffenen Projekten nachvollzogen. Ein erster Versuch mit einem echten Otter (Firmware 1.1.6, Samsung-Handy mit Android 17) liegt vor; was er gezeigt hat, steht im Abschnitt [Erster Versuch am echten Gerät](#erster-versuch-am-echten-gerät). **Die Tiefenberechnung der Version 1.0.1 ist noch nicht am echten Gerät bestätigt.**
 
 ## Wie der Scanner angesprochen wird
 | Punkt | Befund |
@@ -35,21 +35,33 @@ Reihenfolge: erst Strom an den Hub, dann den Scanner, zuletzt das Handy. Das Han
 
 Bei zu wenig Strom bricht die Verbindung ab. Die App erkennt das, nimmt die Verbindung selbst wieder auf und führt den Scan weiter.
 
+## Erster Versuch am echten Gerät
+Mit Version 1.0.0 und dem Diagnosepaket daraus:
+
+| Punkt | Befund |
+|---|---|
+| Bestätigt | Erkennung, Herstellerbefehle, Betriebsartwechsel ohne Neustart, Regler, Tasten, Bewegungssensor, Farbbild, Infrarotbild; USB 3 direkt am Handy ohne Hub (896 mA angemeldet) |
+| Fehler in 1.0.0 | Die App wählte die Betriebsart „Default“ (Tiefe vom Chip). Der Otter lieferte dort nur leere Tiefenbilder. Vorgesehen sind beim Otter die Betriebsarten „Binocular“: Der Rechner (hier das Handy) bestimmt die Tiefe selbst aus den beiden Infrarotkameras. So arbeitet auch VoxelForge; der Scanner meldet sich schon in dieser Betriebsart an |
+| Zwei Kamerapaare | Innen ein Paar mit langer Brennweite für nah (Basis rund 50 mm), aussen eines mit kurzer Brennweite für fern (Basis 120 mm). Jedes hat eigene Kalibrierdaten; 1.0.0 nahm den falschen Satz |
+| Bildlage | Die Infrarotbilder kommen seitenverkehrt, das Farbbild seitenrichtig. Die Werksdaten gelten für die seitenverkehrte Lage |
+| Kalibrierplatte | 7 × 6 kleine Punkte in weitem Raster, dazu vier grössere Orientierungspunkte. 1.0.0 verwarf die Punkte, weil sie im Verhältnis zu ihrem Abstand kleiner sind als angenommen |
+
+Version 1.0.1 rechnet deshalb beim Otter die Tiefe aus den beiden Infrarotbildern (Schnittstelle 3 ist die Bezugskamera, Schnittstelle 1 die zweite). Das Rechenmodell stützt sich auf die Kalibrierdaten des Geräts, die Anordnung der Linsen laut Handbuch und das quelloffene Projekt [VoxelForge](https://github.com/HT686/VoxelForge), das denselben Weg am echten Otter geht. Die App prüft beim Start mit einer Schnellprobe, ob die beiden Bilder so zusammenpassen wie angenommen, misst einen Zeilenversatz aus und sagt im Klartext, wenn ein Objekt zu nah oder zu weit weg ist.
+
 ## Rückfallebenen
 - **USB 2:** Tiefe und Farbe laufen mit 640 × 400 Punkten; Stereo ist dann nicht möglich.
-- **Tiefenquelle:** Liefert der Chip keine Tiefe, wechselt die App auf Stereo aus dem Infrarotpaar und umgekehrt.
-- **Spiegelung und Ausrichtung** des Tiefenbilds werden aus den Kalibrierdaten bestimmt, mit dem Bewegungssensor geprüft und lassen sich in der Diagnose umschalten.
+- **Tiefenquelle:** Beim Otter rechnet das Handy die Tiefe aus dem Infrarotpaar. Passen die beiden Bilder trotz sichtbarem Punktmuster in keiner Lage zusammen, wechselt die App auf die Tiefe vom Chip; bei anderen Modellen ist es umgekehrt.
+- **Spiegelung:** Gerechnet wird im System des Farbbildes (seitenrichtig). Erscheint ein Scan dennoch seitenverkehrt, hilft **Neuer Scan → Erweitert → Spiegelung: Ein**.
 
 ## Was nur am echten Gerät geklärt werden kann
-- ob die Tiefenberechnung im Chip beim Otter im Nahmodus freigeschaltet ist (sonst greift Stereo),
-- ob alle Regler (Belichtung, Projektor, LED-Ring) die erwarteten Nummern haben,
-- ob die Firmware beim Moduswechsel neu startet und wie lange das dauert,
+- ob die beiden Infrarotbilder zeilengleich ankommen und um wie viele Pixel sie gegeneinander versetzt sind (angenommen: 240 Pixel im Fernbereich, 640 im Nahbereich, laut Werksliste und VoxelForge),
+- ob die Tiefe vom Chip in passendem Abstand doch Werte liefert (im ersten Versuch stand das Objekt näher als der Mindestabstand),
 - die erreichte Genauigkeit in der Praxis. Die 0,02 mm aus Crealitys Datenblatt sind nicht zugesagt.
 
-Für den Fall, dass etwas davon abweicht: **Einstellungen → Diagnose → Diagnosepaket** speichert Deskriptoren, Kalibrierdaten, Rohbilder und Protokoll. Damit lässt sich der Treiber gezielt anpassen.
+Für den Fall, dass etwas davon abweicht: **Einstellungen → Diagnose → Diagnosepaket** schaltet alle Betriebsarten einmal durch und speichert je Betriebsart die Kalibrierdaten und ein gleichzeitig aufgenommenes Rohbild jeder Kamera, dazu Deskriptoren und Protokoll. Damit lässt sich der Treiber ohne das Gerät nachrechnen und gezielt anpassen.
 
 ## Kalibrierung
-Bei jedem Start liest Scany die Werkskalibrierung aus dem Scanner. Unter **Einstellungen → Kalibrierung** lässt sie sich mit der mitgelieferten Punkteplatte verfeinern: acht Positionen (20 bis 39 cm, dazu vier Neigungen), Auslösung von selbst. Bestimmt werden Abstandsfehler, Wölbung und – wenn der Punktabstand der Platte eingegeben wird – der Gesamtmassstab. Das genaue Punktmuster der Platte war beim Entwickeln nicht nachprüfbar; Scany erkennt deshalb jedes regelmässige Raster mit mindestens 9 Punkten, hell auf dunkel oder umgekehrt. Mit der echten Otter-Platte ist das noch nicht geprüft. Der QR-Code der Platte wird nicht benutzt.
+Bei jedem Start liest Scany die Werkskalibrierung aus dem Scanner. Unter **Einstellungen → Kalibrierung** lässt sie sich mit der mitgelieferten Punkteplatte verfeinern: acht Positionen (20 bis 39 cm, dazu vier Neigungen), Auslösung von selbst. Bestimmt werden Abstandsfehler, Wölbung und – wenn der Punktabstand der Platte eingegeben wird – der Gesamtmassstab. Scany erkennt jedes regelmässige Raster; das Muster der Otter-Platte (7 × 6 kleine Punkte, vier grössere Orientierungspunkte) ist seit 1.0.1 eigens getestet, nachgebildet nach einer Aufnahme der echten Platte. Nötig sind mindestens 9 Rasterpunkte, hell auf dunkel oder umgekehrt. Ein vollständiger Kalibrierdurchlauf am echten Gerät steht noch aus. Der QR-Code der Platte wird nicht benutzt.
 
 Im Test mit einem absichtlich verstellten, nachgebildeten Scanner sank der Massfehler von 1,5 % auf unter 0,01 %. In Wirklichkeit begrenzen Rauschen und Haltung das Ergebnis.
 

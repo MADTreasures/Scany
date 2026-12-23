@@ -51,12 +51,12 @@ class GyroAid {
   /// Nach gut verfolgtem Bild: Relativdrehung der Kamera (cam0 <- cam1) im gleichen Zeitraum -> verfeinert die Einbaulage.
   void learn(const Mat3f& camDelta, double t0, double t1);
   bool ready() const { return ready_; }
-  bool mirrored() const { return mirrored_; }   // Bild ist gespiegelt (Drehsinn passt nur mit Spiegelung)
+  bool mirrored() const { return mirrored_; }   // Sensorachsen sind linkshändig (Drehsinn umgekehrt); wird beim Vorhersagen berücksichtigt
   /// Vorhergesagte Relativdrehung cam0 <- cam1
   bool predict(double t0, double t1, Mat3f& R) const;
   double lastTime() const;
   float rateDps() const;                        // aktueller Betrag der Drehrate
-  void setExtrinsic(const Mat3f& R) { std::lock_guard<std::mutex> l(mu_); C_ = R; ready_ = true; }
+  void setExtrinsic(const Mat3f& R) { std::lock_guard<std::mutex> l(mu_); C_ = R; ready_ = true; mirrored_ = false; }
   Mat3f extrinsic() const { std::lock_guard<std::mutex> l(mu_); return C_; }
  private:
   mutable std::mutex mu_;

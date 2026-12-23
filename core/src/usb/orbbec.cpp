@@ -23,6 +23,8 @@ bool allowed(uint16_t op, const std::vector<uint8_t>& pl) {
   uint32_t id = pl.size() >= 4 ? u32(pl.data()) : 0;
   switch (op) {
     case 1: case 26: case 29: case 31: return true;
+    case 17: case 18: case 19: return id >= 4000 && id < 4200;   // Rohdatenlisten lesen (Init/Lesen/Ende)
+    case 25: return true;                                         // Kalibrierspeicher lesen (kein Schreibbefehl)
     case 2: return true;
     case 3: case 27: return id != 1044;      // 1044 hängt die Firmware auf
     case 28: return id == StructDepthMode;
@@ -42,7 +44,7 @@ int OrbbecXu::xuGet(int sel, uint8_t* d, int n) {
 int OrbbecXu::request(uint16_t op, const std::vector<uint8_t>& pl, std::vector<uint8_t>* reply, int timeoutMs) {
   if (!allowed(op, pl)) return 2;
   std::lock_guard<std::mutex> l(mu_);
-  const int attempts = op == 31 ? 1 : 4;
+  const int attempts = (op == 31 || op == 19) ? 1 : (op == 17 || op == 18 || op == 25) ? 2 : 4;
   int silent = 0;
   for (int attempt = 0; attempt < attempts; attempt++) {
     std::vector<uint8_t> m;
@@ -55,7 +57,7 @@ int OrbbecXu::request(uint16_t op, const std::vector<uint8_t>& pl, std::vector<u
     int r = xuSet(sel, m.data(), (int)m.size());
     if (r < 0) { errors_++; if (r == -ENODEV) return r; usleep(3000); if (attempt + 1 == attempts) return r; continue; }
     // Antwortgröße richtet sich nach dem Befehl
-    int rsel = (op == 3 || op == 5 || op == 27) ? 1 : (op == 30) ? 3 : 2;
+    int rsel = (op == 3 || op == 5 || op == 27) ? 1 : (op == 30 || op == 18 || op == 25) ? 3 : 2;
     if (silent == 1) rsel = rsel == 2 ? 1 : 2;   // manche Firmware antwortet auf dem kleineren/größeren Kanal
     if (silent == 2) rsel = 3;
     uint8_t b[1024];
@@ -134,6 +136,45 @@ std::optional<std::vector<uint8_t>> OrbbecXu::readList(uint32_t id, uint16_t* cm
   }
   request(31, p, nullptr);
   if (!ok || out.empty()) return {};
+  return out;
+}
+
+std::optional<std::vector<uint8_t>> OrbbecXu::readRaw(uint32_t id, int* status) {
+  std::vector<uint8_t> p, r;
+  p32(p, id);
+  int s = request(17, p, &r, 250);
+  if (status) *status = s;
+  if (s || r.size() < 4) return {};
+  uint32_t size = u32(&r[0]);
+  if (size == 0 || size > (1u << 18)) { if (status) *status = 1; request(19, p, nullptr, 250); return {}; }
+  std::vector<uint8_t> out;
+  while (out.size() < size) {
+    uint32_t len = std::min<uint32_t>(size - (uint32_t)out.size(), 768);
+    std::vector<uint8_t> q, d;
+    p32(q, id); p32(q, (uint32_t)out.size()); p32(q, len);
+    s = request(18, q, &d, 250);
+    if (s || d.empty()) { if (status) *status = s ? s : 1; out.clear(); break; }
+    d.resize(std::min<size_t>(d.size(), len));
+    out.insert(out.end(), d.begin(), d.end());
+  }
+  request(19, p, nullptr, 250);
+  if (out.empty()) return {};
+  return out;
+}
+std::optional<std::vector<uint8_t>> OrbbecXu::readFlash(uint32_t addr, uint32_t bytes, int* status) {
+  std::vector<uint8_t> out;
+  while (out.size() < bytes) {
+    uint32_t len = std::min<uint32_t>(bytes - (uint32_t)out.size(), 768);
+    std::vector<uint8_t> q, d;
+    p32(q, addr + (uint32_t)out.size()); p16(q, (uint16_t)((len + 1) / 2));
+    int s = request(25, q, &d, 250);
+    if (status) *status = s;
+    if (s || d.empty()) return {};
+    d.resize(std::min<size_t>(d.size(), len));
+    out.insert(out.end(), d.begin(), d.end());
+    if (d.size() < len) break;
+  }
+  if (out.empty()) return {};
   return out;
 }
 

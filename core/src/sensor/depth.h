@@ -13,6 +13,8 @@ int clearGarbledRows(ImageU16& raw, bool y14);
 /// Chip-Tiefenbild dekodieren (Y10/Y14), Ergebnis Rohwerte zum DepthLaw von chipLaw().
 int decodeChipDepth(const usb::Frame& f, ImageU16& raw, bool flip);
 void flipGrey(const uint8_t* src, int w, int h, ImageU8& out, bool flip);
+/// Wie flipGrey, zusätzlich um dy Zeilen verschoben: out(x, y) = src(x', y + dy); Zeilen ausserhalb werden 0.
+void flipGreyShift(const uint8_t* src, int w, int h, ImageU8& out, bool flip, int dy);
 
 struct DepthFilter { float zMin = 100, zMax = 1200; int minNeighbors = 4; int speckle = 60; };
 /// Fliegende Pixel an Kanten, Einzelpunkte und kleine Flecken entfernen; ausserhalb des Bereichs -> 0.
