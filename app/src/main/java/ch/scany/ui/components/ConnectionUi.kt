@@ -17,6 +17,7 @@ import androidx.compose.ui.unit.dp
 import ch.scany.ui.theme.ScanyColors
 import ch.scany.usb.ConnectionState
 import ch.scany.usb.PowerState
+import ch.scany.usb.UsbPresence
 
 /** Rundes, getöntes Symbolfeld. */
 @Composable
@@ -27,12 +28,26 @@ fun IconBadge(icon: ImageVector, color: Color, modifier: Modifier = Modifier, si
 
 /** Titel, Erklärung und empfohlene Aktion zu einem Verbindungszustand – eine Quelle für alle Bildschirme. */
 data class ConnectionText(val title: String, val text: String, val icon: ImageVector, val color: Color, val action: Action = Action.NONE, val busy: Boolean = false) {
-    enum class Action(val label: String) { NONE(""), HELP("Anleitung öffnen"), CAMERA("Berechtigung erteilen"), USB("Zugriff erlauben"), RETRY("Erneut versuchen") }
+    enum class Action(val label: String) { NONE(""), HELP("Anleitung öffnen"), CAMERA("Berechtigung erteilen"), USB("Zugriff erlauben"), RETRY("Erneut versuchen"), RESTART("Scany neu starten") }
 }
 
-fun describe(c: ConnectionState, power: PowerState): ConnectionText = when (c) {
-    ConnectionState.NoDevice -> ConnectionText("Kein Scanner angeschlossen",
-        "Verbinde den Scanner über einen aktiven USB-C-Hub mit dem Handy. Scany erkennt ihn automatisch.", Icons.Rounded.UsbOff, ScanyColors.textDim, ConnectionText.Action.HELP)
+/** Ohne Scanner: sagen, was das Handy am Anschluss tatsächlich meldet – daran entscheidet sich, wo zu suchen ist. */
+private fun noDevice(power: PowerState, usb: UsbPresence): ConnectionText = when {
+    usb.others.isNotEmpty() -> ConnectionText("Scanner meldet sich nicht an",
+        "Das Handy sieht am Anschluss: ${usb.others.joinToString()}. Der Scanner fehlt. Leuchtet er? Dann sein Kabel an beiden Enden neu einstecken – sonst bekommt er keinen Strom.",
+        Icons.Rounded.UsbOff, ScanyColors.warn, ConnectionText.Action.HELP)
+    power.wired -> ConnectionText("Handy lädt – kein Scanner am Anschluss",
+        "Das Handy meldet Ladestrom, aber kein Gerät. Mit dem Y-Kabel des Scanners: alles abziehen, zuerst Scanner und Handy verbinden, das Netzteil erst danach. Am Hub: Kabel des Scanners neu einstecken.",
+        Icons.Rounded.UsbOff, ScanyColors.textDim, ConnectionText.Action.HELP)
+    else -> ConnectionText("Kein Scanner am Anschluss",
+        "Das Handy meldet kein USB-Gerät. Stecker ziehen, drei Sekunden warten, fest einstecken – Scany prüft den Anschluss laufend und verbindet sich von selbst.",
+        Icons.Rounded.UsbOff, ScanyColors.textDim, ConnectionText.Action.HELP)
+}
+
+fun describe(c: ConnectionState, power: PowerState, usb: UsbPresence = UsbPresence()): ConnectionText = if (usb.stuck) ConnectionText("Anmeldung reagiert nicht",
+    "Der Schritt «${usb.stuckStep}» kommt nicht zum Ende. Ein Neustart von Scany behebt das; der Scanner kann eingesteckt bleiben.", Icons.Rounded.ErrorOutline, ScanyColors.error, ConnectionText.Action.RESTART)
+else when (c) {
+    ConnectionState.NoDevice -> noDevice(power, usb)
     is ConnectionState.NeedCameraPermission -> ConnectionText("${c.device} erkannt",
         "Der Scanner meldet sich als USB-Kamera an. Android gibt ihn deshalb nur mit der Kamera-Berechtigung frei. Die Kamera des Handys verwendet Scany nicht.",
         Icons.Rounded.VideocamOff, ScanyColors.warn, ConnectionText.Action.CAMERA)
@@ -40,7 +55,9 @@ fun describe(c: ConnectionState, power: PowerState): ConnectionText = when (c) {
         if (c.denied) "Der USB-Zugriff wurde abgelehnt. Bitte erneut erlauben und prüfen, ob in den Schnelleinstellungen der Kamerazugriff eingeschaltet ist."
         else "Bitte den USB-Zugriff im Dialog von Android bestätigen. Mit «Immer mit Scany öffnen» entfällt die Nachfrage beim nächsten Mal.",
         Icons.Rounded.Lock, ScanyColors.warn, ConnectionText.Action.USB)
-    is ConnectionState.Connecting -> ConnectionText("${c.device} wird verbunden …", "Kameras und Kalibrierdaten werden geladen. Das dauert einige Sekunden.", Icons.Rounded.Usb, ScanyColors.info, busy = true)
+    is ConnectionState.Connecting -> if (c.attempt > 1) ConnectionText("${c.device} wird verbunden … (Versuch ${c.attempt})",
+        "Der Scanner hat noch nicht geantwortet. Scany versucht es selbst erneut; bitte eingesteckt lassen.", Icons.Rounded.Usb, ScanyColors.info, busy = true)
+    else ConnectionText("${c.device} wird verbunden …", "Kameras und Kalibrierdaten werden geladen. Das dauert einige Sekunden.", Icons.Rounded.Usb, ScanyColors.info, busy = true)
     is ConnectionState.Connected -> ConnectionText(c.info.model, listOfNotNull(
         c.info.serial.takeIf { it.isNotBlank() }?.let { "Seriennummer $it" }, c.info.firmware.takeIf { it.isNotBlank() }?.let { "Firmware $it" }).joinToString("\n").ifEmpty { "Verbunden" },
         Icons.Rounded.Sensors, ScanyColors.ok)
@@ -53,12 +70,13 @@ fun describe(c: ConnectionState, power: PowerState): ConnectionText = when (c) {
     is ConnectionState.Error -> ConnectionText("Verbindung fehlgeschlagen", c.message, Icons.Rounded.ErrorOutline, ScanyColors.error, ConnectionText.Action.RETRY)
 }
 
-data class ConnectionActions(val requestCamera: () -> Unit = {}, val connect: () -> Unit = {}, val help: () -> Unit = {}) {
+data class ConnectionActions(val requestCamera: () -> Unit = {}, val connect: () -> Unit = {}, val help: () -> Unit = {}, val restart: () -> Unit = {}) {
     fun run(a: ConnectionText.Action) = when (a) {
         ConnectionText.Action.NONE -> Unit
         ConnectionText.Action.HELP -> help()
         ConnectionText.Action.CAMERA -> requestCamera()
         ConnectionText.Action.USB, ConnectionText.Action.RETRY -> connect()
+        ConnectionText.Action.RESTART -> restart()
     }
 }
 

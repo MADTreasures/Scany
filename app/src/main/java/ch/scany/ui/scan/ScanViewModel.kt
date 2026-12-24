@@ -90,6 +90,12 @@ class ScanViewModel(app: Application, saved: SavedStateHandle) : AndroidViewMode
         }
         viewModelScope.launch { con.state.collect { c -> _ui.update { it.copy(connection = c, controls = (c as? ConnectionState.Connected)?.info?.controls ?: it.controls) } } }
         viewModelScope.launch { scany.power.state.collect { p -> _ui.update { it.copy(power = p) } } }
+        // Wärmestufe des Handys an die Verarbeitung melden: Sie senkt dann die Bildrate, bevor Android den Prozessor drosselt.
+        viewModelScope.launch(Dispatchers.Default) {
+            var sent = -1
+            scany.power.state.collect { p -> if (p.thermalStatus != sent) { sent = p.thermalStatus; sendThermal() } }
+        }
+        viewModelScope.launch { con.presence.collect { p -> _ui.update { it.copy(usb = p) } } }
         // Eigener Thread: Der Kern merkt sich Zwischenwerte je Thread, damit die Verarbeitung nie auf die Anzeige wartet.
         viewModelScope.launch(poller) { while (isActive) { if (active || _ui.value.recording) pollStatus(); delay(100) } }
         viewModelScope.launch(Dispatchers.Default) { previewLoop() }
@@ -118,6 +124,10 @@ class ScanViewModel(app: Application, saved: SavedStateHandle) : AndroidViewMode
         note("Verbindung wiederhergestellt – auf eine bereits gescannte Stelle richten."); feedback.play(Feedback.Cue.FOUND)
     }
 
+    private fun sendThermal() {
+        runCatching { con.command("thermal", json("level" to scany.power.state.value.thermalStatus)) }
+    }
+
     /** Vorschau starten (nicht während einer Aufzeichnung). */
     private fun startCameras() {
         if (!active) return
@@ -126,6 +136,7 @@ class ScanViewModel(app: Application, saved: SavedStateHandle) : AndroidViewMode
         try {
             con.expectRestart()
             con.command("configure", _ui.value.config.toNative(_ui.value.power.external))
+            sendThermal()
             runCatching { con.command("mirror", json("value" to _ui.value.config.mirror)) }.onFailure { AppLog.add("Spiegelung nicht gesetzt", it) }
             con.command("preview.start")
             previewHandle = h

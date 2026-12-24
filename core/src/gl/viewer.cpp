@@ -490,7 +490,7 @@ bool Viewer::draw() {
   double t = now();
   for (auto& m : meshes_) m.second.used = false;
   for (auto& c : clouds_) c.second.used = false;
-  if (scan_) { scan_->liveView(lv_, lv_.no); more = true; }
+  if (scan_) scan_->liveView(lv_, lv_.no);      // neu gezeichnet wird im Takt der App (30-mal je Sekunde), nicht mit jedem Bild des Displays
   if (autoFit_ && !scan_) { BBox b = bounds(); if (b.valid()) { cam_.target = b.center(); cam_.dist = fitDist(b); if (cam_.q.isApprox(Eigen::Quaternionf::Identity())) { Json a = Json::object(); (void)a; cam_.q = Eigen::Quaternionf(Eigen::AngleAxisf(0.42f, Vec3f::UnitX()) * Eigen::AngleAxisf(-0.6f, Vec3f::UnitY())); if (upAxis() == 'z') cam_.q = cam_.q * Eigen::Quaternionf(Eigen::AngleAxisf(-(float)M_PI / 2, Vec3f::UnitX())); } autoFit_ = false; fitted_ = true; } }
   if (animDur_ > 0) {
     float k = (float)std::clamp((t - animT0_) / animDur_, 0., 1.), e = k * k * (3 - 2 * k);

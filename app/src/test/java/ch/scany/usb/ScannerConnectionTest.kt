@@ -34,11 +34,14 @@ class ScannerConnectionTest {
 
     @Test fun permissionFlow() {
         val shadow = shadowOf(usb)
-        val c = ScannerConnection(app); c.setVisible(true)
+        val c = ScannerConnection(app, longArrayOf(60, 60)); c.setVisible(true)
         await(c, "kein Gerät") { it == ConnectionState.NoDevice }
+        assertEquals(UsbPresence(), c.presence.value)
 
         shadow.addOrUpdateUsbDevice(device("/dev/bus/usb/001/001", vid = 0x1234), true)
         c.refresh(); Thread.sleep(100); assertEquals(ConnectionState.NoDevice, c.state.value)
+        // Fremde Geräte werden gezeigt, damit klar ist, was das Handy am Anschluss sieht
+        assertEquals(1, c.presence.value.others.size); assertTrue(c.presence.value.others[0], "1234" in c.presence.value.others[0]); assertTrue(!c.presence.value.scannerListed)
 
         val otter = device("/dev/bus/usb/001/002")
         shadow.addOrUpdateUsbDevice(otter, false)
@@ -53,8 +56,14 @@ class ScannerConnectionTest {
         await(c, "abgelehnt") { it is ConnectionState.NeedUsbPermission && it.denied }
 
         shadow.addOrUpdateUsbDevice(otter, true); c.connect()
-        val e = await(c, "Fehler ohne nativen Kern") { it is ConnectionState.Error } as ConnectionState.Error
+        assertTrue(c.presence.value.scannerListed)
+        // Ohne nativen Kern scheitert das Öffnen: je nach Ursache sofort (Kern fehlt) oder nach den selbsttätigen Wiederholungen
+        val seen = HashSet<Int>()
+        val e = await(c, "Fehler ohne nativen Kern") { (it as? ConnectionState.Connecting)?.let { x -> seen += x.attempt }; it is ConnectionState.Error } as ConnectionState.Error
         assertTrue(e.message.isNotBlank())
+        assertTrue("Versuche: $seen, Protokoll: ${AppLog.all().takeLast(6)}", AppLog.all().any { "Öffnen fehlgeschlagen" in it })
+        // Nach dem Fehler bleibt es ruhig, bis der Benutzer es erneut verlangt
+        Thread.sleep(300); assertTrue(c.state.value is ConnectionState.Error)
 
         shadow.removeUsbDevice(otter)
         await(c, "wieder ohne Gerät") { it == ConnectionState.NoDevice }

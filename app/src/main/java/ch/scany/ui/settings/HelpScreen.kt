@@ -58,6 +58,19 @@ fun HelpScreenContent(power: PowerState, onBack: () -> Unit) = Page("Anschluss u
         Step(4, "Zugriff erlauben", "Kamera-Berechtigung und USB-Zugriff bestätigen. Wähle «Immer mit Scany öffnen», dann verbindet sich der Scanner nach einem Unterbruch ohne Nachfrage.")
     }
     Panel(Modifier.fillMaxWidth()) {
+        SectionTitle("Mit dem Y-Kabel des Scanners")
+        Body("Das Kabel mit Stromeingang versorgt nur den Scanner. Das Handy wird dabei nicht geladen.")
+        Spacer(Modifier.height(8.dp))
+        Step(1, "Scanner und Handy verbinden", "Noch ohne Netzteil am Kabel. Warten, bis die Startseite den Scanner als verbunden zeigt.")
+        Step(2, "Netzteil dazustecken", "Erst jetzt den Stromeingang des Kabels versorgen.")
+        Body("Zeigt die Startseite «Handy lädt – kein Scanner am Anschluss», sieht das Handy nur das Netzteil: alles abziehen und in dieser Reihenfolge neu verbinden.")
+    }
+    Panel(Modifier.fillMaxWidth()) {
+        SectionTitle("Wenn der Scanner nicht erkannt wird")
+        Bullet("Die Startseite sagt, was das Handy sieht", "«Kein Scanner am Anschluss» heisst: Das Handy selbst hat den Scanner nicht angemeldet, dann kann ihn keine App sehen. Das liegt an Kabel, Stecker oder Strom. Stecker ziehen, drei Sekunden warten, fest einstecken.")
+        Bullet("Diagnosepaket", "Einstellungen → Diagnose. Das Paket enthält den Verlauf aller Anmeldeversuche, auch über Neustarts der App hinweg.")
+    }
+    Panel(Modifier.fillMaxWidth()) {
         SectionTitle("Stromversorgung jetzt")
         StatRow("Quelle", if (power.external) power.source else "Nur Akku", color = if (power.external) ScanyColors.ok else ScanyColors.warn)
         if (power.level >= 0) StatRow("Akku", "${power.level} %")

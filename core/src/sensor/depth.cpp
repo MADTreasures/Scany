@@ -84,6 +84,21 @@ void flipGreyShift(const uint8_t* src, int w, int h, ImageU8& out, bool flip, in
   });
 }
 
+void flipGreyShiftF(const uint8_t* src, int w, int h, ImageU8& out, bool flip, float dy) {
+  const int d0 = (int)std::floor(dy); const int t = (int)std::lround((dy - d0) * 256);
+  if (t == 0) return flipGreyShift(src, w, h, out, flip, d0);
+  if (t == 256) return flipGreyShift(src, w, h, out, flip, d0 + 1);
+  if (out.w != w || out.h != h || out.ch != 1) out = ImageU8(w, h);
+  parallelFor(h, 32, [&](size_t y) {
+    uint8_t* o = out.row((int)y);
+    const int s0 = (int)y + d0, s1 = s0 + 1;
+    if (s0 < 0 || s1 >= h) { memset(o, 0, w); return; }
+    const uint8_t *p = src + (size_t)s0 * w, *q = src + (size_t)s1 * w;
+    if (flip) for (int x = 0; x < w; x++) { const int k = w - 1 - x; o[x] = (uint8_t)((p[k] * (256 - t) + q[k] * t + 128) >> 8); }
+    else for (int x = 0; x < w; x++) o[x] = (uint8_t)((p[x] * (256 - t) + q[x] * t + 128) >> 8);
+  });
+}
+
 void filterDepth(ImageU16& raw, const DepthLaw& law, const RigModel& m, const DepthFilter& f) {
   const int w = raw.w, h = raw.h;
   // zulässiger Rohwertbereich

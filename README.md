@@ -10,14 +10,15 @@ Android-App für den 3D-Scanner **Creality CR-Scan Otter**: direkt am Smartphone
 - **Prüfen und drucken:** Messwerkzeuge, Vergleich mit dem Originalscan als Farbkarte, Druckvorbereitung
 - **Export:** STL, OBJ, PLY, 3MF, STEP, XYZ
 
-> **Stand der Prüfung (Version 1.0.1):** Am echten Otter bestätigt sind Verbindung, Erkennung, Steuerung, Tasten, Bewegungssensor sowie Farb- und Infrarotbilder (Samsung, Android 17, ohne Hub). Die Tiefe rechnet Scany seit 1.0.1 selbst aus den beiden Infrarotkameras, wie es der Scanner vorsieht; dieser Teil ist mit den Kalibrierdaten des echten Geräts gegen einen nachgebildeten Scanner getestet, **am echten Gerät aber noch nicht bestätigt**. Einzelheiten: [docs/MACHBARKEIT.md](docs/MACHBARKEIT.md).
+> **Stand der Prüfung (Version 1.0.2):** Am echten Otter bestätigt (Samsung, Android 17, Firmware 1.1.6, ohne Hub) sind Verbindung, Steuerung, Tasten, Bewegungssensor, Farb- und Infrarotbilder, **die Tiefe aus den beiden Infrarotkameras und die Kalibrierung mit der Punkteplatte** (Version 1.0.1). Version 1.0.2 senkt die Rechenlast, macht die Anmeldung des Scanners nachvollziehbar und die Verfolgung unempfindlicher gegen Abstandsänderungen. Diese Änderungen sind an den Rohbildern des echten Geräts und gegen einen nachgebildeten Scanner getestet, **am echten Gerät aber noch nicht bestätigt**. Einzelheiten: [docs/MACHBARKEIT.md](docs/MACHBARKEIT.md).
 
 ## Loslegen
-1. `dist/Scany-1.0.1.apk` auf dem Handy öffnen und installieren (ersetzt eine vorhandene Version 1.0.0, Projekte bleiben erhalten). Bei Samsung vorher **Einstellungen → Sicherheit und Datenschutz → Automatische Sperre** ausschalten; sie blockiert Apps ausserhalb des Play Store.
-2. Netzteil oder Powerbank (≥ 30 W, PD) an einen **USB-3-Hub mit PD-Eingang**, den Scanner an den Hub, den Hub ans Handy.
-3. USB-Zugriff erlauben und „Neuer Scan“ wählen. Für kleine Objekte (bis etwa 30 cm Abstand) die Grösse **Klein** wählen, sonst **Mittel** oder **Gross**: Der Otter hat für nah und fern je ein eigenes Kamerapaar.
+1. `dist/Scany-1.0.2.apk` auf dem Handy öffnen und installieren (ersetzt eine vorhandene ältere Version, Projekte bleiben erhalten). Bei Samsung vorher **Einstellungen → Sicherheit und Datenschutz → Automatische Sperre** ausschalten; sie blockiert Apps ausserhalb des Play Store.
+2. Am besten: Netzteil oder Powerbank (≥ 30 W, PD) an einen **USB-3-Hub mit PD-Eingang**, den Scanner an den Hub, den Hub ans Handy. So wird der Scanner versorgt *und* das Handy geladen.
+3. Mit dem Y-Kabel des Scanners (Stromeingang am Kabel): **zuerst Scanner und Handy verbinden, das Netzteil erst danach** anstecken. Das Handy wird dabei nicht geladen.
+4. „Neuer Scan“ wählen. Für kleine Objekte (bis etwa 30 cm Abstand) die Grösse **Klein** wählen, sonst **Mittel** oder **Gross**: Der Otter hat für nah und fern je ein eigenes Kamerapaar.
 
-Ohne Hub mit eigener Stromversorgung reicht der Strom des Handys meist nicht: [warum](docs/MACHBARKEIT.md#strom-der-kritische-punkt).
+Erkennt das Handy den Scanner nicht, zeigt die Startseite, was Android am Anschluss sieht und was zu tun ist: [Hintergrund](docs/MACHBARKEIT.md#anmeldung-am-handy).
 
 ## Mehr
 [Machbarkeit und Hardware](docs/MACHBARKEIT.md) · [Selbst bauen](docs/BUILD.md) · [Schnittstelle App ↔ Kern](docs/NATIVE_API.md) · [Fremdbestandteile](docs/LIZENZEN.md)

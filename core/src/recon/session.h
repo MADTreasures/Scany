@@ -85,6 +85,8 @@ class ScannerSession {
   void procLoop();
   void ctlLoop();
   void storeLoop();
+  int rateCap() const;
+  bool skipForRate(double t);
   bool nextBundle(Bundle& b);
   void process(Bundle& b);
   void track(TrackFrame& tf, const ImageF& zl, const RigModel& liveCam, const Image<Vec3f>& nrm, const ImageU8& reg, const std::vector<Vec3f>& mk, double t, const Bundle& b);
@@ -141,6 +143,13 @@ class ScannerSession {
   RigModel rigRaw_, rigStore_, rigLive_, rigTrack_;
   DepthLaw law_;
   int liveDiv_ = 1;
+  /// mittlere Rechenzeit je Bild in ms: Stereo, Tiefe, Farbe, Verfolgung (gesamt), Schlüsselbild, Anzeige; dann die Teile der
+  /// Verfolgung: Lage bestimmen, ins Modell übernehmen, Live-Netz
+  std::atomic<float> stage_[9] = {};
+  std::atomic<float> fpsScan_{0}, procScan_{0};   // Bildrate und Rechenzeit je Bild während der letzten Aufnahme
+  void logPerf(const char* when);
+  std::atomic<int> fpsCfg_{30}, thermal_{0};   // gewählte Bildrate; Wärmestufe des Handys (Android: 0 keine … 3 stark)
+  double nextDue_ = 0;                         // frMu_: frühester Zeitpunkt des nächsten verarbeiteten Bildes
   usb::FactoryCalib factory_;
   StereoMatcher matcher_;
 
@@ -163,6 +172,7 @@ class ScannerSession {
   bool needReloc_ = false;
   ModelView mv_;
   double lastMesh_ = 0;
+  double lastInt_ = 0; Pose intPose_ = Pose::Identity();     // letztes ins Modell übernommene Bild (volMu_)
   std::thread search_;
   std::atomic<bool> searching_{false};
   std::optional<Pose> found_;

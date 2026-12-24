@@ -2,7 +2,7 @@
 
 **Ergebnis: machbar auf Android, nicht auf dem iPhone.** iOS gibt Apps keinen Zugriff auf USB-Geräte dieser Art; Android schon (USB-Host-API, ohne Root).
 
-Stand: 23. Dezember 2026. „Belegt“ heisst: aus Herstellerangaben, USB-Deskriptoren oder quelloffenen Projekten nachvollzogen. Ein erster Versuch mit einem echten Otter (Firmware 1.1.6, Samsung-Handy mit Android 17) liegt vor; was er gezeigt hat, steht im Abschnitt [Erster Versuch am echten Gerät](#erster-versuch-am-echten-gerät). **Die Tiefenberechnung der Version 1.0.1 ist noch nicht am echten Gerät bestätigt.**
+Stand: 24. Dezember 2026. „Belegt“ heisst: aus Herstellerangaben, USB-Deskriptoren oder quelloffenen Projekten nachvollzogen. Ein erster Versuch mit einem echten Otter (Firmware 1.1.6, Samsung-Handy mit Android 17) liegt vor; was er gezeigt hat, steht im Abschnitt [Erster Versuch am echten Gerät](#erster-versuch-am-echten-gerät). **Die Tiefenberechnung der Version 1.0.1 ist noch nicht am echten Gerät bestätigt.**
 
 ## Wie der Scanner angesprochen wird
 | Punkt | Befund |
@@ -48,14 +48,45 @@ Mit Version 1.0.0 und dem Diagnosepaket daraus:
 
 Version 1.0.1 rechnet deshalb beim Otter die Tiefe aus den beiden Infrarotbildern (Schnittstelle 3 ist die Bezugskamera, Schnittstelle 1 die zweite). Das Rechenmodell stützt sich auf die Kalibrierdaten des Geräts, die Anordnung der Linsen laut Handbuch und das quelloffene Projekt [VoxelForge](https://github.com/HT686/VoxelForge), das denselben Weg am echten Otter geht. Die App prüft beim Start mit einer Schnellprobe, ob die beiden Bilder so zusammenpassen wie angenommen, misst einen Zeilenversatz aus und sagt im Klartext, wenn ein Objekt zu nah oder zu weit weg ist.
 
+## Zweiter Versuch am echten Gerät
+Mit Version 1.0.1 und dem Diagnosepaket daraus (Samsung, Android 17, Otter mit Firmware 1.1.6, USB 3 direkt am Handy):
+
+| Punkt | Befund |
+|---|---|
+| Bestätigt | Tiefe aus den beiden Infrarotbildern: Bildlage wie angenommen, beide Kameras belichten gleichzeitig, Zeilenversatz im Nahbereich rund 0,7 Zeilen. Kalibrierung mit der Punkteplatte: Punktabstand mit Werksdaten 29,97 mm gemessen (Soll vermutlich 30 mm), Massfehler nach der Kalibrierung 0,04 % statt 0,18 %, Ebenheit 0,15 mm |
+| Rechenlast | 1.0.1 rechnete für jedes Bildpaar die volle Tiefe auf allen Prozessorkernen (40 ms je Bild schon in der Vorschau) und zeichnete die 3D-Ansicht mit der vollen Bildwiederholrate des Displays. Der Akku wurde mit rund 6 A entladen, das Handy wurde heiss und drosselte auf 5 bis 10 Bilder/s |
+| Abstand | Der Suchbereich je Bild folgte dem vorigen Bild mit nur ±4 mm Spielraum. Wer den Abstand schneller änderte, verlor die Tiefe und damit die Position |
+| Strom | Das Y-Kabel des Scanners versorgt nur den Scanner. Das Handy meldete „Akku, kein Ladestrom“ und speist ausserdem die USB-Seite |
+| Anmeldung | Im Protokoll stand nur der letzte, erfolgreiche Versuch: Android meldete den Scanner, 0,1 s später war er verbunden. Die Fehlversuche davor (mehrfach einstecken, Stecker drehen, Neustart) waren nicht aufgezeichnet, weil das Protokoll mit der App endete |
+| Tiefe vom Chip | Der Otter packt die 14-Bit-Werte mit dem höchstwertigen Bit zuerst; es sind Verschiebungen in 1/64 Pixel. 1.0.0/1.0.1 lasen sie in der falschen Bitfolge. Der Chip deckt im Nahbereich aber nur rund 14 bis 27 cm ab und bleibt deshalb eine Ausweichlösung (die Bitfolge ist in 1.0.2 noch nicht umgestellt) |
+
+Version 1.0.2 zieht daraus diese Schlüsse:
+- **Tiefe in zwei Stufen:** Eine grobe Suche auf einem Viertel der Auflösung legt je Bildkachel fest, wo fein gesucht wird; das hängt nicht mehr vom vorigen Bild ab. Für jedes Bild entsteht die Tiefe nur auf dem Raster der Anzeige und Verfolgung (320 × 200, Fenster 7 × 7), dicht (640 × 400, Fenster 9 × 9) erst für die Schlüsselbilder, aus denen das Modell entsteht. An den Rohbildern des echten Geräts gemessen (Rechner mit vier Kernen, Platte bildfüllend): 28 ms statt 106 ms je Bild bei gleicher Abdeckung (76 %); das Rauschen je Punkt beträgt dabei 0,13 mm, in den Schlüsselbildern wie bisher 0,10 bis 0,11 mm.
+- **Modell:** Ins Live-Modell kommt ein Bild nur noch, wenn sich die Lage merklich geändert hat oder 80 ms vergangen sind. Das Eintragen war nach der Tiefe der grösste Einzelposten.
+- **Bildrate:** Verarbeitet wird mit der gewählten Rate, vor dem Start mit höchstens 15 Bildern/s. Meldet Android eine erhöhte Gerätetemperatur, senkt Scany die Rate auf 15 und dann 10 Bilder/s und sagt das an. Die 3D-Ansicht zeichnet 30-mal je Sekunde statt bis zu 120-mal.
+- **Position verloren** heisst es erst nach einer halben Sekunde ohne brauchbares Bild, nicht schon nach fünf Bildern.
+- Grafikprozessor oder KI-Beschleuniger nutzt Scany für die Tiefe nicht; gerechnet wird auf den Prozessorkernen.
+- Der Status nennt die mittlere Rechenzeit je Arbeitsschritt (`procStages`); sie steht damit auch im Diagnosepaket. Wie schnell und wie warm das Handy mit 1.0.2 tatsächlich wird, lässt sich nur dort ablesen.
+
+## Anmeldung am Handy
+Scany kann den Scanner erst ansprechen, wenn Android ihn als USB-Gerät meldet. Dafür muss das Handy am Anschluss die Rolle des Gastgebers übernehmen und den Scanner speisen. Liefert ein Netzteil über ein Y-Kabel schon Strom, bevor das Handy diese Rolle hat, kann das Handy sich stattdessen als Verbraucher sehen: Es lädt oder zeigt gar nichts, und kein Programm sieht den Scanner. Das ist eine Erklärung, die zu den Beobachtungen passt, **gemessen ist sie nicht**.
+
+Darum seit 1.0.2:
+- Die Startseite zeigt, was Android am Anschluss sieht: kein Gerät, ein fremdes Gerät, „Handy lädt, aber kein Gerät“ oder den Scanner – jeweils mit dem nächsten Schritt.
+- Schlägt das Öffnen fehl, versucht es Scany selbst bis zu viermal neu, zuletzt mit einem Zurücksetzen des Anschlusses. Hängt ein Schritt länger als zwölf Sekunden, bietet die App einen Neustart an.
+- Das Protokoll bleibt über Neustarts erhalten und steht als `verlauf.txt` im Diagnosepaket, samt allem, was Android am Anschluss gemeldet hat, und dem Zustand des USB-C-Anschlusses, soweit er lesbar ist.
+
+Empfohlen bleibt ein Hub mit Stromeingang (siehe oben). Mit dem Y-Kabel: erst Scanner und Handy verbinden, dann das Netzteil.
+
 ## Rückfallebenen
 - **USB 2:** Tiefe und Farbe laufen mit 640 × 400 Punkten; Stereo ist dann nicht möglich.
 - **Tiefenquelle:** Beim Otter rechnet das Handy die Tiefe aus dem Infrarotpaar. Passen die beiden Bilder trotz sichtbarem Punktmuster in keiner Lage zusammen, wechselt die App auf die Tiefe vom Chip; bei anderen Modellen ist es umgekehrt.
 - **Spiegelung:** Gerechnet wird im System des Farbbildes (seitenrichtig). Erscheint ein Scan dennoch seitenverkehrt, hilft **Neuer Scan → Erweitert → Spiegelung: Ein**.
 
 ## Was nur am echten Gerät geklärt werden kann
-- ob die beiden Infrarotbilder zeilengleich ankommen und um wie viele Pixel sie gegeneinander versetzt sind (angenommen: 240 Pixel im Fernbereich, 640 im Nahbereich, laut Werksliste und VoxelForge),
-- ob die Tiefe vom Chip in passendem Abstand doch Werte liefert (im ersten Versuch stand das Objekt näher als der Mindestabstand),
+- ob der Scanner am Handy jetzt bei jedem Einstecken angemeldet wird und, falls nicht, was das Protokoll dazu zeigt,
+- Rechenzeit, Erwärmung und Bildrate von Version 1.0.2 auf dem Handy,
+- die Tiefe im Fernbereich (bestätigt ist bisher der Nahbereich),
 - die erreichte Genauigkeit in der Praxis. Die 0,02 mm aus Crealitys Datenblatt sind nicht zugesagt.
 
 Für den Fall, dass etwas davon abweicht: **Einstellungen → Diagnose → Diagnosepaket** schaltet alle Betriebsarten einmal durch und speichert je Betriebsart die Kalibrierdaten und ein gleichzeitig aufgenommenes Rohbild jeder Kamera, dazu Deskriptoren und Protokoll. Damit lässt sich der Treiber ohne das Gerät nachrechnen und gezielt anpassen.

@@ -98,6 +98,8 @@ mit `type` ∈ "freeform","plane","bore","shaft","sphere","cone","fillet","circl
 
 ## Scanner (`Native.scanner*`)
 `scannerOpen(fd, rawDescriptors, {"dir":…,"speed":"super|high|…","api":…})` – die App öffnet das Gerät über `UsbManager`, beansprucht alle Schnittstellen (`claimInterface(force=true)`) und übergibt Dateideskriptor und Rohdeskriptoren. Fehler → `NativeException`.
+Mit `"reset": true` setzt der Kern den Anschluss vorher zurück (`USBDEVFS_RESET`); die App nutzt das beim letzten selbsttätigen Versuch. `logDrain(nr)` liefert die Protokollzeilen des Kerns ab Zeile `nr` (erstes Element: nächste Nummer); die App schreibt sie in ihr dauerhaftes Protokoll.
+
 Erneute Verbindung nach Trennung: altes Handle mit `{"cmd":"handover"}` siehe unten, dann `scannerOpen` mit `"resume": altesHandle` – ein laufender Scan geht damit weiter.
 
 `scannerCommand(h, cmd, args)`:
@@ -106,6 +108,7 @@ Erneute Verbindung nach Trennung: altes Handle mit `{"cmd":"handover"}` siehe un
 | `info` | → `{model,serial,firmware,pid,usb,modes:[…],streams:[…],controls:[{key,label,value,min,max,step,def}],calibration:{baseline,…},imu:bool,colorOk,ledOk}` |
 | `configure` | `mode`: "object"\|"face"\|"body", `size`: "small"\|"medium"\|"large", `track`: "geometry"\|"texture"\|"marker"\|"hybrid", `accuracy`: "fast"\|"high", `voxel` (mm, 0 = automatisch), `depthSource`: "auto"\|"chip"\|"stereo", `fps`: 15\|30 , `color` (bool), `turntable` (bool), `removeBase` (bool) |
 | `preview.start` / `preview.stop` | Kameras an/aus (ohne Aufzeichnung) |
+| `thermal` `{level}` | Wärmestufe des Handys (Android `PowerManager.getCurrentThermalStatus`, 0–6). Ab 2 verarbeitet der Kern höchstens 15, ab 3 höchstens 10 Bilder/s |
 | `scan.start` | `dir` (leerer Ordner für diesen Scan) |
 | `scan.pause` / `scan.resume` / `scan.stop` (schließt Aufzeichnung ab) / `scan.cancel` (verwirft) | |
 | `scan.rewind` | `frames` – letzte Schlüsselbilder zurücknehmen |
@@ -119,7 +122,7 @@ Erneute Verbindung nach Trennung: altes Handle mit `{"cmd":"handover"}` siehe un
 | `diag.dump` | `dir` – Deskriptoren, Kalibrierdaten, Protokoll und Rohbilder für die Fehlersuche → `{files:[…]}`. Ohne laufenden Scan schaltet der Kern dabei jede Betriebsart einmal ein (nah/fern × Stereo/Chip), liest ihre Werksdaten und sichert ein gleichzeitig aufgenommenes Rohbild je Kamera (`nah_stereo_…`, `fern_chip_…`); danach läuft die Vorschau wie zuvor. Dauert bis etwa 30 s |
 
 `scannerStatus(h)` (10 Hz abfragen) →
-`{state:"connecting"|"ready"|"starting"|"preview"|"scanning"|"paused"|"error"|"lost", error, model, fpsDepth, fpsColor, fpsIr, fpsTrack, dropped, mbps, distance (mm, Mitte), distanceState:-2..2 (−2 viel zu nah, 0 optimal, 2 viel zu weit), rangeMin, rangeMax, tracking:"none"|"good"|"weak"|"lost", trackHint, fitness, keyframes, frames, points, triangles, size:[x,y,z], voxel, markers, irExposure, irGain, imu, coverage (0..1 gültige Tiefenpixel), depthSource ("stereo"\|"chip"), depthHint (Klartext, warum gerade keine Tiefe entsteht, z. B. „Zu nah …“; fehlt, wenn nichts Besonderes vorliegt), stereoLayout (0..3: Lage des zweiten Infrarotbildes), stereoConfirmed, stereoRows (ausgeglichener Zeilenversatz), mode, buttons:[{code,seq}], memoryMb, usbErrors, warnings:[…]}`
+`{state:"connecting"|"ready"|"starting"|"preview"|"scanning"|"paused"|"error"|"lost", error, model, fpsDepth, fpsColor, fpsIr, fpsTrack, fpsCap (Obergrenze der verarbeiteten Bilder/s: gewählte Rate, in der Vorschau höchstens 15, bei Wärme weniger), thermal, procMs, procStages (mittlere ms je Bild: Stereo, Tiefe, Farbe, Verfolgung gesamt, Schlüsselbild, Anzeige, dann Lage bestimmen, ins Modell übernehmen, Live-Netz – jeweils aus der letzten Aufnahme), fpsScan, procMsScan (Bildrate und ms je Bild während der letzten Aufnahme), dropped, mbps, distance (mm, Mitte), distanceState:-2..2 (−2 viel zu nah, 0 optimal, 2 viel zu weit), rangeMin, rangeMax, tracking:"none"|"good"|"weak"|"lost", trackHint, fitness, keyframes, frames, points, triangles, size:[x,y,z], voxel, markers, irExposure, irGain, imu, coverage (0..1 gültige Tiefenpixel), depthSource ("stereo"\|"chip"), depthHint (Klartext, warum gerade keine Tiefe entsteht, z. B. „Zu nah …“; fehlt, wenn nichts Besonderes vorliegt), stereoLayout (0..3: Lage des zweiten Infrarotbildes), stereoConfirmed, stereoRows (ausgeglichener Zeilenversatz), mode, buttons:[{code,seq}], memoryMb, usbErrors, warnings:[…]}`
 
 `scannerPreview(h, kind, bitmap)`: kind 0 Farbe, 1 Infrarot, 2 Tiefe (Falschfarben) in eine ARGB_8888-Bitmap (beliebige Größe, 16:10) → laufende Bildnummer, −1 = kein Bild.
 

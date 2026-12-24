@@ -15,6 +15,8 @@ import kotlin.math.abs
 data class PowerState(
     val external: Boolean = false,
     val charging: Boolean = false,
+    /** Strom kommt über das Kabel am USB-Anschluss (nicht kabellos). */
+    val wired: Boolean = false,
     val source: String = "Akku",
     val level: Int = -1,
     /** positiv = Akku wird geladen; null = nicht verfügbar */
@@ -50,12 +52,19 @@ class PowerMonitor(private val context: Context) {
         }
     }
 
-    private fun apply(i: Intent) {
+    private var lastPlugged = -1
+    @Synchronized private fun apply(i: Intent) {
         val plugged = i.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0)
+        if (plugged != lastPlugged) {   // fürs Diagnosepaket: Wann lag Strom am Anschluss an?
+            lastPlugged = plugged
+            AppLog.add("Stromquelle: " + when (plugged) { 0 -> "Akku (kein Ladestrom)"; BatteryManager.BATTERY_PLUGGED_WIRELESS -> "kabelloses Laden"; BatteryManager.BATTERY_PLUGGED_USB -> "Ladestrom über USB"; else -> "Netzteil / PD" } +
+                ", Akku ${i.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)} %")
+        }
         val status = i.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
         val level = i.getIntExtra(BatteryManager.EXTRA_LEVEL, -1); val scale = i.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
         _state.value = _state.value.copy(
             external = plugged != 0,
+            wired = plugged != 0 && plugged != BatteryManager.BATTERY_PLUGGED_WIRELESS,
             charging = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL,
             source = when (plugged) { 0 -> "Akku"; BatteryManager.BATTERY_PLUGGED_WIRELESS -> "Kabelloses Laden"; BatteryManager.BATTERY_PLUGGED_USB -> "USB"; else -> "Netzteil / PD" },
             level = if (level >= 0 && scale > 0) level * 100 / scale else -1,

@@ -145,6 +145,7 @@ private fun Advanced(c: ScanConfig, external: Boolean, set: (ScanConfig) -> Unit
             SectionTitle("Bildrate")
             Segmented(listOf(0 to "Auto", 15 to "15 Bilder/s", 30 to "30 Bilder/s"), c.fps, { set(c.copy(fps = it)) })
             Hint(if (c.fps == 0) "Zurzeit ${c.effectiveFps(external)} Bilder/s: " + (if (external) "externe Stromversorgung erkannt." else "sparsam, weil das Handy nicht extern versorgt wird.") else if (c.fps == 30 && !external) "Ohne aktiven Hub kann die Verbindung bei 30 Bildern/s abbrechen." else "Feste Bildrate.", Modifier.padding(top = 8.dp))
+            Hint("Gilt für die Aufnahme. Vor dem Start wertet Scany höchstens 15 Bilder/s aus, und wenn das Handy warm wird, senkt es die Rate von selbst – das schont Akku und Prozessor.", Modifier.padding(top = 4.dp))
             Spacer(Modifier.height(16.dp))
             SectionTitle("Spiegelung")
             Segmented(listOf("auto" to "Auto", "off" to "Aus", "on" to "Ein"), c.mirror, { set(c.copy(mirror = it)) })

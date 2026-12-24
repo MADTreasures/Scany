@@ -171,17 +171,17 @@ private fun Previews(frames: PreviewFrames, large: PreviewKind?, onLarge: (Previ
 
 @Composable
 private fun CenterOverlay(s: ScanUiState, a: ScanActions, flat: Boolean, modifier: Modifier) {
-    val act = ConnectionActions(a.requestCamera, a.connect, a.help)
+    val act = ConnectionActions(a.requestCamera, a.connect, a.help, a.restartApp)
     val finish = a.finish.takeIf { s.recording && s.status.keyframes > 0 }
     val fault = s.phase == ScanPhase.Error && s.connection !is ConnectionState.Error
     val text = when (s.phase) {
-        ScanPhase.NoScanner, ScanPhase.DeviceLost -> describe(if (s.connection is ConnectionState.Connected) ConnectionState.Lost(s.connection.info.model, s.recording, 15) else s.connection, s.power)
+        ScanPhase.NoScanner, ScanPhase.DeviceLost -> describe(if (s.connection is ConnectionState.Connected) ConnectionState.Lost(s.connection.info.model, s.recording, 15) else s.connection, s.power, s.usb)
         ScanPhase.Connecting -> when {
             s.recording -> ConnectionText("Verbindung wird wiederhergestellt …", "Der Scan bleibt erhalten und geht gleich weiter.", Icons.Rounded.Usb, ScanyColors.info, busy = true)
             s.connection is ConnectionState.Connected -> ConnectionText("Kameras werden gestartet …", "Scanner ruhig halten und das USB-Kabel nicht bewegen.", Icons.Rounded.Videocam, ScanyColors.info, busy = true)
-            else -> describe(s.connection, s.power)
+            else -> describe(s.connection, s.power, s.usb)
         }
-        ScanPhase.Error -> if (fault) ConnectionText("Der Scanner meldet einen Fehler", s.fault ?: s.status.error.ifEmpty { "Unbekannter Fehler." }, Icons.Rounded.ErrorOutline, ScanyColors.error) else describe(s.connection, s.power)
+        ScanPhase.Error -> if (fault) ConnectionText("Der Scanner meldet einen Fehler", s.fault ?: s.status.error.ifEmpty { "Unbekannter Fehler." }, Icons.Rounded.ErrorOutline, ScanyColors.error) else describe(s.connection, s.power, s.usb)
         ScanPhase.Finishing -> ConnectionText("Scan wird gespeichert …", "Aufnahmen werden abgeschlossen. Danach öffnet sich die Bearbeitung.", Icons.Rounded.Save, ScanyColors.accent, busy = true)
         else -> return
     }

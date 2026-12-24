@@ -46,6 +46,8 @@ import ch.scany.ui.components.*
 import ch.scany.ui.theme.ScanyColors
 import ch.scany.usb.ConnectionState
 import ch.scany.usb.PowerState
+import ch.scany.usb.ScannerConnection
+import ch.scany.usb.UsbPresence
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -63,6 +65,7 @@ fun HomeScreen(onOpen: (String) -> Unit, onNewScan: (String?) -> Unit, onSetting
     val ui by vm.ui.collectAsStateWithLifecycle()
     val connection by app.connection.state.collectAsStateWithLifecycle()
     val power by app.power.state.collectAsStateWithLifecycle()
+    val usb by app.connection.presence.collectAsStateWithLifecycle()
     val prefs by app.settings.prefs.collectAsStateWithLifecycle()
     val camera = rememberCameraRequest { app.connection.connect() }
     // «*/*», weil Dateimanager für STL/3MF/PLY uneinheitliche Typen melden; die Endung wird beim Import geprüft
@@ -71,15 +74,15 @@ fun HomeScreen(onOpen: (String) -> Unit, onNewScan: (String?) -> Unit, onSetting
     LifecycleStartEffect(vm) { vm.reload(); app.connection.refresh(); onStopOrDispose { } }
     LaunchedEffect(ui.openProject) { ui.openProject?.let { vm.opened(); onOpen(it) } }
 
-    HomeScreenContent(ui, connection, power, showPowerHint = !prefs.powerHintDismissed, HomeActions(
+    HomeScreenContent(ui, connection, power, showPowerHint = !prefs.powerHintDismissed, usb = usb, a = HomeActions(
         open = onOpen, newScan = { onNewScan(null) }, scanInto = { onNewScan(it) }, import = { picker.launch(arrayOf("*/*")) }, create = { vm.create(it) }, rename = { a, b -> vm.rename(a, b) }, delete = { vm.delete(it) },
         settings = onSettings, help = onHelp, dismissPower = { app.settings.update { it.copy(powerHintDismissed = true) } }, errorShown = { vm.errorShown() },
-        connection = ConnectionActions(camera, app.connection::connect, onHelp),
+        connection = ConnectionActions(camera, app.connection::connect, onHelp) { ScannerConnection.restartApp(app) },
     ))
 }
 
 @Composable
-fun HomeScreenContent(ui: HomeUiState, connection: ConnectionState, power: PowerState, showPowerHint: Boolean, a: HomeActions) {
+fun HomeScreenContent(ui: HomeUiState, connection: ConnectionState, power: PowerState, showPowerHint: Boolean, a: HomeActions, usb: UsbPresence = UsbPresence()) {
     var naming by rememberSaveable { mutableStateOf(false) }
     var renameId by rememberSaveable { mutableStateOf<String?>(null) }
     var deleteId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -101,7 +104,7 @@ fun HomeScreenContent(ui: HomeUiState, connection: ConnectionState, power: Power
                     IconButton(a.settings, Modifier.size(48.dp)) { Icon(Icons.Rounded.Settings, "Einstellungen") }
                 }
             }
-            item(span = full) { StatusCard(connection, power, a) }
+            item(span = full) { StatusCard(connection, power, usb, a) }
             if (showPowerHint && !power.external && connection is ConnectionState.Connected) item(span = full) { PowerWarning(a.help, a.dismissPower) }
             item(span = full) {
                 Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -125,8 +128,8 @@ fun HomeScreenContent(ui: HomeUiState, connection: ConnectionState, power: Power
 }
 
 @Composable
-private fun StatusCard(c: ConnectionState, power: PowerState, a: HomeActions) {
-    val t = describe(c, power)
+private fun StatusCard(c: ConnectionState, power: PowerState, usb: UsbPresence, a: HomeActions) {
+    val t = describe(c, power, usb)
     Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.extraLarge, color = ScanyColors.surface, border = BorderStroke(1.dp, if (c is ConnectionState.Connected) ScanyColors.accent.copy(alpha = .35f) else ScanyColors.outline.copy(alpha = .45f))) {
         BoxWithConstraints(Modifier.background(Brush.verticalGradient(listOf(t.color.copy(alpha = .10f), Color.Transparent)))) {
             val wide = maxWidth > 640.dp

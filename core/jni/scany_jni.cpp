@@ -2,8 +2,10 @@
 // führt zu einer Fehlermeldung statt zu einem Absturz, und laufende Aufrufe halten ihr Objekt am Leben.
 #include <android/bitmap.h>
 #include <jni.h>
+#include <unistd.h>
 
 #include <atomic>
+#include <cstring>
 #include <map>
 #include <thread>
 
@@ -168,7 +170,13 @@ FN(jlong, scannerOpen)(JNIEnv* e, jobject, jint fd, jbyteArray raw, jstring args
     const bool fresh = !s;
     if (fresh) s = std::make_shared<ScannerSession>(a["dir"].s());
     LOGI("usb", "Scanner öffnen: Geschwindigkeit %d, Android-API %d%s", a["speed"].i(), a["api"].i(), fresh ? "" : ", Sitzung wird fortgesetzt");
-    s->attach(usb::openUsbFs(fd), std::move(desc), std::move(d));
+    auto t = usb::openUsbFs(fd);
+    if (a["reset"].b()) {   // der Scanner hat auf frühere Versuche nicht geantwortet
+      int r = t->resetDevice();
+      LOGW("usb", "Anschluss des Scanners zurückgesetzt: %s", r == 0 ? "ok" : strerror(-r));
+      usleep(400000);
+    }
+    s->attach(std::move(t), std::move(desc), std::move(d));
     return fresh ? scanners.add(s) : old;
   });
 }
@@ -190,6 +198,15 @@ FN(jobjectArray, logSince)(JNIEnv* e, jobject, jlong no) {
   jobjectArray a = e->NewObjectArray((jsize)v.size(), gString, nullptr);
   if (!a) return nullptr;
   for (size_t i = 0; i < v.size(); i++) { jstring s = jstr(e, v[i]); e->SetObjectArrayElement(a, (jsize)i, s); e->DeleteLocalRef(s); }
+  return a;
+}
+/// Wie logSince, aber das erste Element ist die nächste laufende Nummer (für lückenloses Mitschreiben in eine Datei).
+FN(jobjectArray, logDrain)(JNIEnv* e, jobject, jlong no) {
+  uint64_t next = 0; auto v = logLines((uint64_t)std::max<jlong>(0, no), &next);
+  jobjectArray a = e->NewObjectArray((jsize)v.size() + 1, gString, nullptr);
+  if (!a) return nullptr;
+  { jstring s = jstr(e, std::to_string(next)); e->SetObjectArrayElement(a, 0, s); e->DeleteLocalRef(s); }
+  for (size_t i = 0; i < v.size(); i++) { jstring s = jstr(e, v[i]); e->SetObjectArrayElement(a, (jsize)i + 1, s); e->DeleteLocalRef(s); }
   return a;
 }
 FN(void, logClear)(JNIEnv*, jobject) { logClear(); }

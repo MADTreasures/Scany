@@ -28,7 +28,7 @@ class NavigationTest {
 
     @Test fun settingsHelpDiagnosisLicenses() {
         launch().use {
-        rule.onNodeWithText("Kein Scanner angeschlossen").assertIsDisplayed()
+        rule.onNodeWithText("Kein Scanner am Anschluss").assertIsDisplayed()
         rule.onNodeWithContentDescription("Einstellungen").performClick()
         rule.onNodeWithText("Diagnose").performScrollTo().performClick()
         rule.onNodeWithText("Genauigkeit prüfen").assertExists()
@@ -55,7 +55,7 @@ class NavigationTest {
         rule.onNodeWithText("Weiterer Scan").performClick()
         rule.onNodeWithText("Körper").performClick()
         rule.onNodeWithText("Weiter zur Vorschau").performClick()
-        rule.onNodeWithText("Kein Scanner angeschlossen").assertIsDisplayed()
+        rule.onNodeWithText("Kein Scanner am Anschluss").assertIsDisplayed()
         assertEquals("body", app.settings.scan.value.mode)
         rule.onNodeWithContentDescription("Zurück").performClick()
         rule.onNodeWithContentDescription("Zurück").performClick()

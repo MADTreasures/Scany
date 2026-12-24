@@ -5,6 +5,7 @@ import android.opengl.GLSurfaceView
 import android.view.MotionEvent
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalInspectionMode
@@ -12,6 +13,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.delay
 import org.json.JSONObject
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
@@ -127,7 +129,7 @@ private class NativeGLView(ctx: Context, val c: ViewerController) : GLSurfaceVie
     override fun performClick(): Boolean { super.performClick(); return true }
 }
 
-/** 3D-Ansicht als Composable. [continuous] = dauerhaft neu zeichnen (während des Scannens). */
+/** 3D-Ansicht als Composable. [continuous] = laufend neu zeichnen (während des Scannens, 30-mal je Sekunde). */
 @Composable
 fun Viewer3D(controller: ViewerController, modifier: Modifier = Modifier, continuous: Boolean = false) {
     if (LocalInspectionMode.current) return
@@ -135,7 +137,10 @@ fun Viewer3D(controller: ViewerController, modifier: Modifier = Modifier, contin
     val holder = remember { arrayOfNulls<GLSurfaceView>(1) }
     AndroidView(modifier = modifier, factory = { ctx ->
         NativeGLView(ctx, controller).also { v -> holder[0] = v; controller.requestRender = { v.requestRender() } }
-    }, update = { it.renderMode = if (continuous) GLSurfaceView.RENDERMODE_CONTINUOUSLY else GLSurfaceView.RENDERMODE_WHEN_DIRTY })
+    }, update = { it.renderMode = GLSurfaceView.RENDERMODE_WHEN_DIRTY })
+    // Während des Scannens 30-mal je Sekunde neu zeichnen – mehr liefern die Kameras nicht. Dauerzeichnen mit der vollen
+    // Bildwiederholrate des Displays (bis 120 Hz) kostet nur Strom und heizt das Handy auf.
+    if (continuous) LaunchedEffect(controller) { while (true) { controller.invalidate(); delay(33) } }
     DisposableEffect(owner) {
         val o = LifecycleEventObserver { _, ev ->
             if (ev == Lifecycle.Event.ON_RESUME) holder[0]?.onResume() else if (ev == Lifecycle.Event.ON_PAUSE) holder[0]?.onPause()

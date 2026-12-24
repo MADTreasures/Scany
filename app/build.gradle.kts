@@ -17,8 +17,8 @@ android {
         applicationId = "ch.scany.app"
         minSdk = 28
         targetSdk = 36
-        versionCode = 2
-        versionName = "1.0.1"
+        versionCode = 3
+        versionName = "1.0.2"
         // -PscanyAbi=x86_64: nur für den Android-Emulator auf dem PC
         ndk { abiFilters += providers.gradleProperty("scanyAbi").orElse("arm64-v8a").get() }
         externalNativeBuild {

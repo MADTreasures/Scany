@@ -24,15 +24,16 @@ fun ScanScreen(onBack: () -> Unit, onHelp: () -> Unit, onOpenEditor: (projectId:
     val ui by vm.ui.collectAsStateWithLifecycle()
     val viewer by vm.viewer.collectAsStateWithLifecycle()
     val camera = rememberCameraRequest(vm::connect)
+    val appContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
     val back by rememberUpdatedState(onBack); val open by rememberUpdatedState(onOpenEditor)
 
     Immersive()
     LifecycleStartEffect(vm) { vm.onStart(); onStopOrDispose { vm.onStop() } }
     LaunchedEffect(vm) { vm.events.collect { when (it) { is ScanEvent.OpenEditor -> open(it.projectId, it.itemId); ScanEvent.Leave -> back() } } }
 
-    val actions = remember(vm) {
+    val actions = remember(vm, appContext) {
         ScanActions(back = { back() }, toggle = vm::toggle, finish = vm::finish, discard = { vm.discard() }, rewind = { vm.rewind() }, setControl = vm::setControl, resetControls = { vm.resetControls() },
-            setFollow = vm::setFollow, connect = vm::connect, requestCamera = { camera() }, help = onHelp, restartPreview = { vm.restartPreview() }, messageShown = { vm.messageShown() })
+            setFollow = vm::setFollow, connect = vm::connect, requestCamera = { camera() }, help = onHelp, restartPreview = { vm.restartPreview() }, restartApp = { ch.scany.usb.ScannerConnection.restartApp(appContext) }, messageShown = { vm.messageShown() })
     }
     ScanScreenContent(ui, actions, vm.frames) { m ->
         viewer?.let { Viewer3D(it, m.onSizeChanged { s -> vm.viewWidth = s.width; vm.viewHeight = s.height }, continuous = ui.phase == ScanPhase.Scanning || ui.phase == ScanPhase.Preview) }

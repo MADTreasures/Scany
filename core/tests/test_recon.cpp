@@ -417,6 +417,67 @@ TEST(otter_stereo_chain) {
   CHECK(system(("rm -rf " + dir + " " + work).c_str()) == 0);
 }
 
+// Wie am Handy: USB 3, beide Infrarotbilder in 1280x800. Für jedes Bild wird die Tiefe nur auf dem Anzeigeraster gerechnet, dicht
+// erst für Schlüsselbilder – das fertige Modell muss trotzdem so genau sein wie mit dichter Rechnung für jedes Bild.
+TEST(otter_stereo_chain_fullres) {
+  auto t = std::make_unique<MockOtter>(); MockOtter* m = t.get();
+  setOtterCalibration(*m);
+  Bytes desc(fixture::kDescriptors, fixture::kDescriptors + sizeof fixture::kDescriptors);
+  FactoryCalib fc; fc.depth = parseDepthCalib(m->depthCalibClose); fc.cameras = parseCameraParams(m->cameraParams); fc.profiles = parseD2C(m->d2cClose);
+  RigModel rig = stereoRig(buildRig(fc, 1280, 800, 1280, 720));
+  const int n = 24;
+  double r0 = nowSec();
+  auto fr = renderStereoOrbit(rig, n, 69, true, 250);
+  printf("    Rendern %.1f s\n", nowSec() - r0);
+  std::atomic<int> cur{0};
+  std::mutex lm; std::map<uint32_t, int> latch;
+  m->makeFrame = [&](int ep, uint32_t k, int fmt, int frm) -> Bytes {
+    if (ep == 0x83) return fr[cur].jpg;
+    if (m->mode.find("Binocular") == std::string::npos) return ep == 0x81 ? Bytes(1280 * 800 * 14 / 8, 0) : fr[cur].ref;
+    int i; { std::lock_guard<std::mutex> l(lm); auto it = latch.find(k); if (it == latch.end()) { if (latch.size() > 64) latch.erase(latch.begin()); it = latch.emplace(k, cur.load()).first; } i = it->second; }
+    return ep == 0x82 ? fr[i].ref : fr[i].other;
+  };
+  std::string dir = tmpDir("scan5"), work = tmpDir("work5");
+  ScannerSession s(work);
+  auto dd = parseDescriptors(desc.data(), desc.size());
+  s.attach(std::move(t), dd, desc);
+  s.command("configure", Json::parse(R"({"mode":"object","size":"small","track":"geometry","fps":30,"color":true})"));
+  s.command("preview.start", Json());
+  for (int i = 0; i < 300 && (s.status()["coverage"].d() < 0.05 || !s.status()["stereoConfirmed"].b()); i++) usleep(30000);
+  auto j0 = s.status();
+  printf("    Quelle %s, Betriebsart %s, Abdeckung %.2f, Abstand %.0f mm, Vorschau höchstens %d Bilder/s, %.0f ms je Bild\n", j0["depthSource"].s().c_str(), j0["mode"].s().c_str(), j0["coverage"].d(), j0["distance"].d(), j0["fpsCap"].i(), j0["procMs"].d());
+  CHECK(j0["depthSource"].s() == "stereo"); CHECK(j0["coverage"].d() > 0.05); CHECK(j0["distance"].d() > 200 && j0["distance"].d() < 330);
+  CHECK(j0["fpsCap"].i() == 15);                                                    // in der Vorschau genügen 15 Bilder/s
+  Json a = Json::object(); a["dir"] = dir;
+  s.command("scan.start", a);
+  CHECK(s.status()["fpsCap"].i() == 30);
+  { Json th = Json::object(); th["level"] = 3; s.command("thermal", th); CHECK(s.status()["fpsCap"].i() == 10); th["level"] = 2; s.command("thermal", th); CHECK(s.status()["fpsCap"].i() == 15);
+    th["level"] = 0; s.command("thermal", th); CHECK(s.status()["fpsCap"].i() == 30); }
+  step(s, 3);
+  int good = 0, lost = 0; double proc = 0;
+  for (int i = 1; i < n; i++) { cur = i; if (!step(s, 2)) break; auto j = s.status(); (j["tracking"].s() == "good" ? good : lost)++; proc += j["procMs"].d() / (n - 1); }
+  step(s, 2);
+  auto j = s.status();
+  printf("    gut %d, sonst %d, Schlüsselbilder %d, %.0f ms je Bild, %d Dreiecke\n", good, lost, j["keyframes"].i(), proc, j["triangles"].i());
+  CHECK(good > n - 5 && j["keyframes"].i() > 6);
+  { auto ps = j["procStages"]; printf("    je Bild in ms: Stereo %.1f, Tiefe %.1f, Farbe %.1f, Verfolgung %.1f (Lage %.1f, Modell %.1f, Live-Netz %.1f), Schlüsselbild %.1f, Anzeige %.1f\n", ps[0].d(), ps[1].d(), ps[2].d(), ps[3].d(), ps[6].d(), ps[7].d(), ps[8].d(), ps[4].d(), ps[5].d()); CHECK(ps.size() == 9); }
+  auto e = s.command("scan.stop", Json());
+  CHECK(e["points"].i() > 3000);
+  FuseOptions fo; fo.voxel = 0.6f;
+  auto R = fuseScan(dir, fo);
+  ScanReader r2(dir);
+  CHECK(!r2.frames.empty());
+  if (r2.frames.empty()) return;
+  Pose X = fr[0].pose * r2.frames[0].pose.inverse();
+  size_t out = 0; std::vector<float> d;
+  for (size_t i = 0; i < R.mesh.V.size(); i++) { float q = sdf(X * R.mesh.V[i]); d.push_back(std::fabs(q)); if (std::fabs(q) > 1.5f) out++; }
+  CHECK(d.size() > 8000);
+  if (d.size() > 100) {
+    std::nth_element(d.begin(), d.begin() + d.size() / 2, d.end()); float med = d[d.size() / 2]; std::nth_element(d.begin(), d.begin() + d.size() * 95 / 100, d.end()); float p95 = d[d.size() * 95 / 100];
+    printf("    Abweichung: Median %.3f, 95 %% %.3f mm, >1,5 mm %.2f %% (%zu Punkte)\n", med, p95, 100. * out / d.size(), d.size());
+    CHECK(med < 0.2f); CHECK(p95 < 0.8f); CHECK(out < 0.02 * d.size());
+  }
+}
 TEST(lost_and_found_rewind_reconnect) {
   auto t = std::make_unique<MockOtter>(); MockOtter* m = t.get();
   setCalibration(*m);
@@ -439,12 +500,19 @@ TEST(lost_and_found_rewind_reconnect) {
   auto go = [&](int from, int to) { for (int i = from; i != to; i += to > from ? 1 : -1) { cur = i; step(s); } };
   go(0, 45);
   auto j = s.status(); int kf = j["keyframes"].i(); CHECK(j["tracking"].s() == "good");
-  cur = -1; step(s, 8); CHECK(s.status()["tracking"].s() == "lost");          // nichts im Bild
+  cur = -1; step(s, 12); CHECK(s.status()["tracking"].s() == "lost");         // nichts im Bild (verloren gilt die Lage nach 5 Bildern und 0,5 s)
   cur = 12; step(s, 14); j = s.status(); printf("    nach Sprung: %s (Fitness %.2f)\n", j["tracking"].s().c_str(), j["fitness"].d());
   CHECK(j["tracking"].s() == "good");
   s.command("scan.pause", Json()); usleep(200000);
   Json n = Json::object(); n["frames"] = 5; int k0 = s.status()["keyframes"].i(); s.command("scan.rewind", n);
-  CHECK(s.status()["keyframes"].i() == k0 - 5); CHECK(kf > 10);
+  {
+    // status() wartet nie auf die Bildverarbeitung und liefert die Zählerstände sonst vom letzten Mal: kurz nachfragen, bis der neue da ist
+    int k1 = s.status()["keyframes"].i();
+    for (int i = 0; i < 200 && k1 != k0 - 5; i++) { usleep(10000); k1 = s.status()["keyframes"].i(); }
+    if (k1 != k0 - 5) printf("    Schlüsselbilder vor dem Zurücknehmen %d, danach %d\n", k0, k1);
+    CHECK(k1 == k0 - 5);
+  }
+  CHECK(kf > 10);
   s.command("scan.resume", Json()); step(s, 12);
   CHECK(s.status()["tracking"].s() == "good");
   // Kabel gezogen, Gerät meldet sich neu an: Scan läuft weiter

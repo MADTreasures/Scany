@@ -84,6 +84,7 @@ class UsbFs final : public Transport {
     usbdevfs_setinterface s{(unsigned)iface, (unsigned)alt};
     return ioctl(fd_, USBDEVFS_SETINTERFACE, &s) < 0 ? -errno : 0;
   }
+  int resetDevice() override { return ioctl(fd_, USBDEVFS_RESET, 0) < 0 ? -errno : 0; }
 
  private:
   int fd_;

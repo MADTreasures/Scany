@@ -26,6 +26,8 @@ class Transport {
   virtual Transfer* reap(int timeoutMs, bool* gone) = 0;
   virtual int clearHalt(uint8_t endpoint) = 0;
   virtual int setInterface(int iface, int alt) = 0;
+  /// Anschluss des Geräts zurücksetzen (wie Aus- und Einstecken auf Protokollebene). 0 oder -errno.
+  virtual int resetDevice() { return -38; }
   virtual int maxPacket(uint8_t endpoint) const { return 1024; }
 };
 

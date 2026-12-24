@@ -8,6 +8,7 @@ import ch.scany.usb.ConnectionState
 import ch.scany.usb.PowerState
 import ch.scany.usb.ScanStatus
 import ch.scany.usb.ScannerControl
+import ch.scany.usb.UsbPresence
 
 enum class ScanPhase { NoScanner, Connecting, Preview, Scanning, Paused, DeviceLost, Finishing, Error }
 
@@ -28,6 +29,7 @@ data class ScanUiState(
     val follow: Boolean = true,
     val message: String? = null,
     val fault: String? = null,
+    val usb: UsbPresence = UsbPresence(),
 ) {
     val phase: ScanPhase get() = when {
         finishing -> ScanPhase.Finishing
@@ -58,6 +60,7 @@ class ScanActions(
     val requestCamera: () -> Unit = {},
     val help: () -> Unit = {},
     val restartPreview: () -> Unit = {},
+    val restartApp: () -> Unit = {},
     val messageShown: () -> Unit = {},
 )
 

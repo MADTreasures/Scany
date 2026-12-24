@@ -40,6 +40,8 @@ object Native {
     external fun scannerPreview(scanner: Long, kind: Int, bitmap: Bitmap): Int
 
     external fun logSince(no: Long): Array<String>
+    /** Wie [logSince]; das erste Element ist die nächste laufende Nummer. */
+    external fun logDrain(no: Long): Array<String>
     external fun logClear()
     external fun version(): String
 }

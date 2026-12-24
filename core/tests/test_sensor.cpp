@@ -105,4 +105,25 @@ TEST(stereo_live_step2_with_prior) {
   for (int y = 0; y < 400; y++) for (int x = 0; x < 640; x++) if (uint16_t r = out.at(x, y)) { float zz = law.z(r), gt = z((2 * x - cxf) / m.fx * zz, 0), e = zz - gt; if (std::fabs(e) < 1) { e2 += e * e; n++; } }
   CHECK(h.w == 640); CHECK(std::sqrt(e2 / n) < 0.16);
 }
+// Sparbetrieb der App: Jedes Bild wird nur auf jedem vierten Pixel gerechnet (in der Mitte der 2x2-Blöcke des dichten Rasters),
+// dicht nur für Schlüsselbilder. Beide Raster müssen dieselbe Fläche am selben Ort liefern, sonst passen Verfolgung und Modell
+// nicht zusammen: auf einer in beiden Richtungen geneigten Ebene fiele schon ein Versatz von 0,2 Pixeln als Tiefenfehler auf.
+TEST(stereo_sparse_grid_matches_dense) {
+  auto f = calib(0); auto m = buildRig(f, 1280, 800, 0, 0);
+  ImageU8 a, b; renderPair(m, [](float x, float y) { return 240 + 0.4f * x + 0.4f * y; }, a, b, 7, 3.f);
+  StereoMatcher s; StereoOptions o; o.zMin = 110; o.zMax = 400; o.step = 2;
+  ImageU16 dense, sparse, again;
+  s.search(a, b, m, o);
+  s.refine(a, b, m, o, 4, sparse, 1);
+  double t0 = nowSec(); s.refine(a, b, m, o, 4, sparse, 1); double msSparse = (nowSec() - t0) * 1e3;
+  t0 = nowSec(); s.refine(a, b, m, o, 2, dense); double msDense = (nowSec() - t0) * 1e3;
+  s.compute(a, b, m, o, again);                                   // compute() = search() + refine(step)
+  CHECK(dense.w == 640 && dense.h == 400 && sparse.w == 320 && sparse.h == 200 && again.px == dense.px);
+  auto law = stereoLaw(m); ImageF zd; downsampleDepth(dense, law, 2, zd);
+  double sum = 0, s2 = 0; long n = 0, nd = 0;
+  for (auto v : dense.px) nd += v != 0;
+  for (int y = 0; y < 200; y++) for (int x = 0; x < 320; x++) if (sparse.at(x, y) && zd.at(x, y) > 0) { double e = law.z(sparse.at(x, y)) - zd.at(x, y); if (std::fabs(e) < 1) { sum += e; s2 += e * e; n++; } }
+  printf("    dicht %ld Punkte in %.0f ms, sparsam %ld in %.0f ms; Unterschied im Mittel %.4f mm, rms %.4f mm\n", nd, msDense, n, msSparse, sum / std::max(1l, n), std::sqrt(s2 / std::max(1l, n)));
+  CHECK(n > 0.6 * 320 * 200); CHECK(std::fabs(sum / n) < 0.012); CHECK(std::sqrt(s2 / n) < 0.15);
+}
 TEST_MAIN()

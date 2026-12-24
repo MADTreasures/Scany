@@ -167,7 +167,8 @@ Json ScannerSession::command(const std::string& c, const Json& a) {
   if (c == "preview.start") { if (!streaming_) startStreams(); if (st_ != St::Scanning && st_ != St::Paused) st_ = St::Preview; return ok(); }
   if (c == "preview.stop") { stopStreams(); if (st_ == St::Preview || st_ == St::Starting || st_ == St::Error) st_ = St::Ready; return ok(); }
   if (c == "scan.start") { if (boardOn_) throw Error("Zuerst die Kalibrierung beenden"); scanStart(a["dir"].s()); return ok(); }
-  if (c == "scan.pause") { if (st_ == St::Scanning) { st_ = St::Paused; std::lock_guard<std::mutex> v(volMu_); saveJson(false); } return ok(); }
+  if (c == "thermal") { const int lv = std::clamp(a["level"].i(), 0, 6); if (lv != thermal_.exchange(lv)) LOGI("scan", "Wärmestufe des Handys: %d – höchstens %d Bilder/s", lv, rateCap()); return ok(); }
+  if (c == "scan.pause") { if (st_ == St::Scanning) { st_ = St::Paused; logPerf("Pause"); std::lock_guard<std::mutex> v(volMu_); saveJson(false); } return ok(); }
   if (c == "scan.resume") {
     if (st_ != St::Paused) throw Error("Es ist kein pausierter Scan vorhanden");
     if (!streaming_) startStreams();
@@ -271,7 +272,6 @@ void ScannerSession::startStreams() {
       }
       rigRaw_ = stereoRig(rigRaw_);
       law_ = stereoLaw(rigRaw_);
-      liveDiv_ = 1;
       setStereoGrid();
     } else {
       law_ = chipLaw(rigRaw_, p.depth.fmt);
@@ -289,6 +289,7 @@ void ScannerSession::startStreams() {
       streamGen_++;
       dropped_ = 0;
       pairPeriod_ = 1.0 / std::max(5, std::min(p.depth.fps > 0 ? p.depth.fps : fps, p.ir.fps > 0 ? p.ir.fps : fps));
+      nextDue_ = 0; fpsCfg_ = fps;
       pairDtSum_ = pairDtMax_ = pairPtsSum_ = 0; pairN_ = pairMiss_ = 0;
     }
     covMax_ = 0; mbBytes_ = 0; mbT_ = 0; aeExp_ = 0; aeGain_ = 0;
@@ -321,8 +322,11 @@ void ScannerSession::setStereoGrid() {
   const bool flip = (pair_.sign == 0) != workNatural_;
   rigStore_ = s;
   if (step == 2) { rigStore_.w /= 2; rigStore_.h /= 2; rigStore_.fx /= 2; rigStore_.fy /= 2; rigStore_.cx = (s.cx - (flip ? 1 : 0)) / 2; rigStore_.cy = s.cy / 2; }
-  rigLive_ = rigStore_;
-  rigTrack_ = rigLive_.scaled(0.5f);
+  // Für jedes Bild wird nur ein Viertel der Punkte gerechnet (jeder vierte Vollbild-Pixel, in der Mitte der 2x2-Blöcke des
+  // Speicherrasters); das dichte Tiefenbild entsteht nur für Schlüsselbilder. Verfolgt wird auf demselben Raster wie bisher.
+  liveDiv_ = step == 2 ? 2 : 1;
+  rigLive_ = liveDiv_ == 2 ? rigStore_.scaled(0.5f) : rigStore_;
+  rigTrack_ = liveDiv_ == 2 ? rigLive_ : rigLive_.scaled(0.5f);
 }
 void ScannerSession::saveScannerJson() {
   if (work_.empty()) return;
@@ -487,6 +491,30 @@ void ScannerSession::onFrame(StreamId s, FramePtr f) {
   if (s != StreamId::Color) frCv_.notify_one();
 }
 
+/// Eine Zeile fürs Protokoll (und damit fürs Diagnosepaket): wie schnell die Aufnahme lief und wo die Rechenzeit blieb.
+void ScannerSession::logPerf(const char* when) {
+  auto v = [&](int i) { return stage_[i].load(); };
+  LOGI("scan", "%s: zuletzt %.0f Bilder/s verarbeitet (Grenze %d, Kameras %d), %.0f ms je Bild – Stereo %.1f, Tiefe %.1f, Farbe %.1f, Lage %.1f, Modell %.1f, Live-Netz %.1f, Schlüsselbild %.1f, Anzeige %.1f; Wärmestufe %d",
+       when, fpsScan_.load(), rateCap(), fpsCfg_.load(), procScan_.load(), v(0), v(1), v(2), v(6), v(7), v(8), v(4), v(5), thermal_.load());
+}
+/// Obergrenze der verarbeiteten Bilder je Sekunde: die gewählte Bildrate; in der Vorschau genügen 15, und wenn das Handy warm
+/// wird, schont eine tiefere Rate den Prozessor, bevor Android selbst drosselt.
+int ScannerSession::rateCap() const {
+  int cap = std::max(5, fpsCfg_.load());
+  if (st_ != St::Scanning) cap = std::min(cap, 15);
+  const int th = thermal_;
+  if (th >= 3) cap = std::min(cap, 10); else if (th == 2) cap = std::min(cap, 15);
+  return cap;
+}
+/// true = dieses Bild auslassen (frMu_ gehalten)
+bool ScannerSession::skipForRate(double t) {
+  const double period = 1.0 / rateCap();
+  if (nextDue_ > t + 1.0) nextDue_ = 0;                    // Zeitsprung (Kameras neu gestartet)
+  if (t < nextDue_ - 0.25 * pairPeriod_) return true;
+  nextDue_ = std::max(nextDue_ + period, t + period - pairPeriod_);
+  return false;
+}
+
 bool ScannerSession::nextBundle(Bundle& b) {
   std::unique_lock<std::mutex> l(frMu_);
   auto ready = [&] { return !run_ || (stereo_ ? !qd_.empty() && !qi_.empty() : !qd_.empty()); };
@@ -505,10 +533,12 @@ bool ScannerSession::nextBundle(Bundle& b) {
         return false;
       }
     }
+    if (skipForRate(qd_[bi]->t)) { qd_.erase(qd_.begin(), qd_.begin() + bi + 1); qi_.erase(qi_.begin(), qi_.begin() + bj + 1); return false; }
     b.depth = qd_[bi]; b.ir = qi_[bj];
     { double dt = b.depth->t - b.ir->t; pairDtSum_ += dt; pairDtMax_ = std::max(pairDtMax_, std::fabs(dt)); pairPtsSum_ += (double)(int32_t)(b.depth->pts - b.ir->pts); pairN_++; }
     qd_.erase(qd_.begin(), qd_.begin() + bi + 1); qi_.erase(qi_.begin(), qi_.begin() + bj + 1);
   } else {
+    if (skipForRate(qd_.back()->t)) { qd_.clear(); return false; }
     b.depth = qd_.back();
     dropped_ += qd_.size() - 1;
     qd_.clear();
@@ -531,7 +561,7 @@ void ScannerSession::procLoop() {
     catch (const std::exception& e) { LOGE("scan", "Bildverarbeitung: %s", e.what()); }
     double t1 = nowSec();
     procMs_ = procMs_ * 0.9f + (float)(t1 - t0) * 100.f;
-    if (t1 - fpsT > 1) { fpsTrack_ = (float)(fpsN / (t1 - fpsT)); fpsT = t1; fpsN = 0; }
+    if (t1 - fpsT > 1) { fpsTrack_ = (float)(fpsN / (t1 - fpsT)); fpsT = t1; fpsN = 0; if (st_ == St::Scanning) { fpsScan_ = fpsTrack_; procScan_ = procMs_; } }
     fpsN++;
   }
 }
@@ -539,9 +569,9 @@ void ScannerSession::procLoop() {
 void ScannerSession::process(Bundle& b) {
   std::lock_guard<std::mutex> cfgLock(cfgMu_);
   // Puffer wiederverwenden. Als Referenzen, damit Lambdas in parallelFor dieselben Bilder sehen.
-  struct Buf { ImageU16 raw, tmp16; ImageU8 a8, b8, ir, reg, half; ImageF zl; Image<Vec2f> uv; TrackFrame tf; };
+  struct Buf { ImageU16 raw, tmp16, kraw; ImageU8 a8, b8, ir, reg, half; ImageF zl; Image<Vec2f> uv; TrackFrame tf; };
   static thread_local Buf buf;
-  auto &raw = buf.raw, &tmp16 = buf.tmp16; auto &a8 = buf.a8, &b8 = buf.b8, &ir = buf.ir, &reg = buf.reg, &half = buf.half; auto& zl = buf.zl; auto& uv = buf.uv; auto& tf = buf.tf;
+  auto &raw = buf.raw, &tmp16 = buf.tmp16, &kraw = buf.kraw; auto &a8 = buf.a8, &b8 = buf.b8, &ir = buf.ir, &reg = buf.reg, &half = buf.half; auto& zl = buf.zl; auto& uv = buf.uv; auto& tf = buf.tf;
   const ScanProfile prof = prof_;
   const RigModel &store = rigStore_, &live = rigLive_, &track = rigTrack_;
   const DepthLaw law = law_; const int div = liveDiv_; const bool stereo = stereo_;
@@ -549,6 +579,15 @@ void ScannerSession::process(Bundle& b) {
   if (b.depth->w < 16) return;
   float zMax = zCut_ > 0 ? std::min(zCut_, prof.zMax) : prof.zMax;
   DepthFilter df; df.zMin = prof.zMin * 0.9f; df.zMax = zMax;
+  double tl = nowSec();
+  // Gleitendes Mittel in ms. Die Werte der Aufnahme werden nur während der Aufnahme fortgeschrieben: So stehen sie danach noch
+  // im Status und damit im Diagnosepaket.
+  const bool scanningNow = st_ == St::Scanning;
+  auto lap = [&](int i) { const double n = nowSec(); if (scanningNow) stage_[i] = stage_[i] * 0.9f + (float)(n - tl) * 100.f; tl = n; };
+  // Sparbetrieb: Tiefe für jedes Bild nur auf dem Anzeigeraster, dicht erst für ein Schlüsselbild (nicht beim Kalibrieren)
+  const bool sparse = stereo && div == 2 && !boardOn_;
+  StereoOptions so;
+  bool stereoFlip = false;
   if (stereo) {
     // A: Bezugskamera (Schnittstelle 3, für sie gelten die Werksdaten), B: zweite Kamera (Schnittstelle 1)
     const int w = b.ir->w, h = b.ir->h;
@@ -560,10 +599,13 @@ void ScannerSession::process(Bundle& b) {
     const bool mf = pc.sign == 0;
     flipGrey(A, w, h, a8, mf);
     flipGreyShift(B, w, h, b8, mf != (pc.flipOther != 0), pc.dy);
-    StereoOptions o;
-    o.zMin = df.zMin; o.zMax = df.zMax; o.step = w / store.w; o.iterations = 2; o.usePrior = true;
-    matcher_.compute(a8, b8, rigRaw_, o, tmp16);
-    const bool flip = mf != workNatural_;        // Ergebnis liegt wie die verglichenen Bilder; ins Arbeitssystem bringen
+    so.zMin = df.zMin; so.zMax = df.zMax; so.step = w / store.w; so.iterations = 2;
+    matcher_.search(a8, b8, rigRaw_, so);
+    // Für Anzeige und Verfolgung genügt ein 7x7-Fenster (ein Drittel weniger Rechenzeit, an echten Bildern 0,13 statt 0,11 mm
+    // Rauschen je Punkt); Schlüsselbilder für das Modell werden weiter mit 9x9 gerechnet.
+    if (sparse) { StereoOptions sl = so; sl.window = 7; matcher_.refine(a8, b8, rigRaw_, sl, so.step * 2, tmp16, 1); }
+    else matcher_.refine(a8, b8, rigRaw_, so, so.step, tmp16);
+    const bool flip = stereoFlip = mf != workNatural_;        // Ergebnis liegt wie die verglichenen Bilder; ins Arbeitssystem bringen
     if (raw.w != tmp16.w || raw.h != tmp16.h) raw = ImageU16(tmp16.w, tmp16.h);
     parallelFor(raw.h, 32, [&](size_t y) { auto* s = tmp16.row((int)y); auto* d = raw.row((int)y); if (flip) for (int x = 0; x < raw.w; x++) d[x] = s[raw.w - 1 - x]; else memcpy(d, s, raw.w * 2); });
     if (!flip) ir = a8; else flipGrey(A, w, h, ir, workNatural_);
@@ -574,11 +616,20 @@ void ScannerSession::process(Bundle& b) {
     if (b.ir && b.ir->fmt == Fmt::Grey) flipGrey(b.ir->data.data(), b.ir->w, b.ir->h, ir, workNatural_); else ir = ImageU8();
     if (!ir.empty() && chipFlip_ < 0) checkChipFlip(raw, ir);
   }
-  if (!boardOn_) corr_.unwarp(raw, store, lawBase_);
-  filterDepth(raw, law, store, df);
-  downsampleDepth(raw, law, div, zl);
-  if (boardOn_) boardFrame(raw, b);
+  lap(0);
+  if (sparse) {
+    DepthFilter dl = df; dl.speckle = std::max(8, df.speckle / 4);       // gleiche Fläche auf dem gröberen Raster
+    corr_.unwarp(raw, live, lawBase_);
+    filterDepth(raw, law, live, dl);
+    downsampleDepth(raw, law, 1, zl);
+  } else {
+    if (!boardOn_) corr_.unwarp(raw, store, lawBase_);
+    filterDepth(raw, law, store, df);
+    downsampleDepth(raw, law, div, zl);
+    if (boardOn_) boardFrame(raw, b);
+  }
 
+  lap(1);
   // Kennzahlen
   size_t valid = 0;
   std::vector<float> c;
@@ -620,13 +671,17 @@ void ScannerSession::process(Bundle& b) {
   }
   if (!ir.empty() && nowSec() - lastAe_ > 0.25) autoExposure(ir);
 
-  // Verfolgung
-  ImageF zt;
-  halveDepth(zl, zt);
+  lap(2);
+  // Verfolgung (auf dem Anzeigeraster, wenn das schon die Verfolgungsauflösung hat, sonst auf der halben)
+  const bool trackFull = track.w == live.w;
+  ImageF ztHalf;
+  if (!trackFull) halveDepth(zl, ztHalf);
+  const ImageF& zt = trackFull ? zl : ztHalf;
   ImageU8 gt;
-  if (haveColor) {
+  if (haveColor && st_ == St::Scanning) {
     gt = ImageU8(zt.w, zt.h);
-    for (int y = 0; y < zt.h; y++) for (int x = 0; x < zt.w; x++) {
+    if (trackFull) for (int y = 0; y < zt.h; y++) for (int x = 0; x < zt.w; x++) { const uint8_t* p = &reg.at(x, y); gt.at(x, y) = (p[0] | p[1] | p[2]) ? (uint8_t)std::max(1, (p[0] * 77 + p[1] * 150 + p[2] * 29) >> 8) : 0; }
+    else for (int y = 0; y < zt.h; y++) for (int x = 0; x < zt.w; x++) {
       int s = 0, n = 0;
       for (int k = 0; k < 4; k++) { const uint8_t* p = &reg.at(2 * x + (k & 1), 2 * y + (k >> 1)); if (p[0] | p[1] | p[2]) { s += (p[0] * 77 + p[1] * 150 + p[2] * 29) >> 8; n++; } }
       gt.at(x, y) = n >= 2 ? (uint8_t)std::max(1, s / n) : 0;
@@ -636,11 +691,16 @@ void ScannerSession::process(Bundle& b) {
     tf.build(zt, track, haveColor ? &gt : nullptr);
     this->track(tf, zl, live, tf.n[0], haveColor ? reg : ImageU8(), mk, b.depth->t, b);
   }
+  lap(3);
   // Schlüsselbild ablegen? (track() setzt goodRun_/kfs_)
+  bool need = false;
+  size_t kfN = 0;
+  StoreItem it;
   if (st_ == St::Scanning) {
     std::lock_guard<std::mutex> l(volMu_);
     if (writer_ && tr_ == Track::Good && goodRun_ >= 2) {
-      bool need = kfs_.empty();
+      kfN = kfs_.size();
+      need = kfs_.empty();
       if (!need) {
         const Keyframe& k = kfs_.back();
         Pose r = k.pose.inverse() * pose_;
@@ -650,22 +710,39 @@ void ScannerSession::process(Bundle& b) {
         if (spin_ > 1.2f || speed_ > 350) need = need && (ang > 0.12f || dist > 0.12f * ref);      // schnelle Bewegung: nur wenn nötig
       }
       if (need) {
-        StoreItem it;
         it.k.t = b.depth->t; it.k.pose = pose_; it.k.fitness = fitness_; it.k.centerZ = tf.centerZ; it.k.markers = mk;
         it.k.sharp = 1.f / (1.f + speed_ / 60.f + spin_ / 0.25f);
-        it.kf = kfs_.size();
-        std::unique_lock<std::mutex> s(stMu_);
-        if (store_.size() < 8) {
-          it.raw = raw;
-          if (b.color) it.color = b.color;
-          it.gen = storeGen_;
-          kfs_.push_back(it.k);
-          store_.push_back(std::move(it));
-          stCv_.notify_one();
-        } else dropped_++;
       }
     }
   }
+  if (need) {
+    const ImageU16* kr = &raw;
+    if (sparse) {
+      // dichtes Tiefenbild dieses Bildes (die Suche ist schon gemacht) – ausserhalb der Sperre, damit die Anzeige nicht wartet
+      matcher_.refine(a8, b8, rigRaw_, so, so.step, tmp16);
+      if (kraw.w != tmp16.w || kraw.h != tmp16.h) kraw = ImageU16(tmp16.w, tmp16.h);
+      const bool flip = stereoFlip;
+      parallelFor(kraw.h, 32, [&](size_t y) { auto* s = tmp16.row((int)y); auto* d = kraw.row((int)y); if (flip) for (int x = 0; x < kraw.w; x++) d[x] = s[kraw.w - 1 - x]; else memcpy(d, s, kraw.w * 2); });
+      corr_.unwarp(kraw, store, lawBase_);
+      filterDepth(kraw, law, store, df);
+      kr = &kraw;
+    }
+    std::lock_guard<std::mutex> l(volMu_);
+    // inzwischen zurückgenommen, pausiert oder beendet? Dann gehört dieses Bild nicht mehr dazu.
+    if (st_ == St::Scanning && writer_ && tr_ == Track::Good && kfs_.size() == kfN) {
+      it.kf = kfs_.size();
+      std::unique_lock<std::mutex> s(stMu_);
+      if (store_.size() < 8) {
+        it.raw = *kr;
+        if (b.color) it.color = b.color;
+        it.gen = storeGen_;
+        kfs_.push_back(it.k);
+        store_.push_back(std::move(it));
+        stCv_.notify_one();
+      } else dropped_++;
+    }
+  }
+  lap(4);
   // Anzeige des aktuellen Bildes
   {
     std::lock_guard<std::mutex> v(volMu_);
@@ -692,6 +769,7 @@ void ScannerSession::process(Bundle& b) {
     lv_.markers.clear();
     if (wantMarkers) lv_.markers = markers_.points(1);
   }
+  lap(5);
 }
 
 Pose ScannerSession::predict(double t, std::optional<Mat3f>& rot) const {
@@ -723,11 +801,17 @@ void ScannerSession::track(TrackFrame& tf, const ImageF& zl, const RigModel& liv
   IntegrateInput in;
   in.z = &zl; in.n = &nrm; in.cam = &liveCam; in.rgb = reg.empty() ? nullptr : &reg; in.maxWeight = cfg_.mode == "object" ? 160 : 60;
 
+  double tInt = 0, tMesh = 0; const double tIn = nowSec();
+  // Teilzeiten beim Verlassen festhalten (gleitendes Mittel wie in process())
+  struct Note { ScannerSession* s; double& a; double& b; double t0; ~Note() { const double all = nowSec() - t0; auto put = [&](int i, double v) { s->stage_[i] = s->stage_[i] * 0.9f + (float)v * 100.f; }; put(6, all - a - b); put(7, a); put(8, b); } } note{this, tInt, tMesh, tIn};
   auto integrate = [&](float w) {
+    const double i0 = nowSec();
     in.worldFromCam = pose_; in.weight = w;
     if (vol_->blockCount() >= 240000) warn("mem", "Speichergrenze erreicht – gröbere Auflösung oder kleineren Bereich scannen", 3);
     vol_->integrate(in, 240000);
     if (useMk) markers_.update(mk, pose_);
+    lastInt_ = t; intPose_ = pose_;
+    tInt += nowSec() - i0;
   };
   if (kfs_.empty() && vol_->blockCount() == 0) {       // erstes Bild legt das Koordinatensystem fest
     if (tf.valid < minValid * 2) { tr_ = Track::None; hint_ = "Kein Objekt im Messbereich"; return; }
@@ -738,14 +822,14 @@ void ScannerSession::track(TrackFrame& tf, const ImageF& zl, const RigModel& liv
     if (cfg_.turntable) zCut_ = tf.centerZ + (cfg_.size == "small" ? 90.f : cfg_.size == "large" ? 350.f : 180.f);
     prevPose_ = lastGood_ = pose_; tPose_ = t; tPrev_ = 0; tGood_ = t;
     integrate(2);
-    live_.update(*vol_, 0.9f, 1000);
+    { const double m0 = nowSec(); live_.update(*vol_, 0.9f, 1000); tMesh += nowSec() - m0; }
     tr_ = Track::Good; goodRun_ = 2; bad_ = 0; fitness_ = 1; needReloc_ = false;
     return;
   }
   if (tf.valid < minValid) {
     bad_++; goodRun_ = 0; fitness_ = 0;
     hint_ = "Zu wenig Messpunkte – Abstand prüfen";
-    if (bad_ > 4) { if (tr_ != Track::Lost) tLost_ = t; tr_ = Track::Lost; } else tr_ = Track::Weak;
+    if (bad_ > 4 && t - tGood_ > 0.5) { if (tr_ != Track::Lost) tLost_ = t; tr_ = Track::Lost; } else tr_ = Track::Weak;
     return;
   }
   TrackResult r;
@@ -792,17 +876,24 @@ void ScannerSession::track(TrackFrame& tf, const ImageF& zl, const RigModel& liv
                                       : r.overlap < 0.35f ? "Zu viel Neues auf einmal – langsamer bewegen" : "Erfassung unsicher – langsamer bewegen";
     else if (spin_ > 1.0f || speed_ > 300) hint_ = "Etwas langsamer bewegen";
     // Gute Bilder ins Modell übernehmen; nach einem Verlust erst zwei Bilder bestätigen lassen
-    if (goodRun_ >= 2 && !(r.weakest < 0.0006f && !photo && !useMk && r.fitness < 0.9f)) integrate(weak ? 0.4f : 1.f);
+    if (goodRun_ >= 2 && !(r.weakest < 0.0006f && !photo && !useMk && r.fitness < 0.9f)) {
+      // Bei 30 Bildern/s sind aufeinanderfolgende Bilder fast gleich: ins Modell kommt ein Bild, wenn sich die Lage merklich
+      // geändert hat (Neues im Bild) oder seit dem letzten 80 ms vergangen sind. Das spart den grössten Einzelposten der Rechenzeit.
+      const Pose d = intPose_.inverse() * pose_;
+      const bool moved = rotAngle(d.linear()) > 0.012f || (pose_ * Vec3f(0, 0, zref) - intPose_ * Vec3f(0, 0, zref)).norm() > 0.012f * zref;
+      if (moved || goodRun_ == 2 || t - lastInt_ > 0.08 || t < lastInt_) integrate(weak ? 0.4f : 1.f);
+    }
     if (goodRun_ == 1) tr_ = Track::Weak;
   } else {
     bad_++; fitness_ = r.converged ? r.fitness : 0;
-    if (tr_ != Track::Lost) { tr_ = Track::Weak; if (bad_ > 4) { tr_ = Track::Lost; tLost_ = t; relocIdx_ = 0; LOGW("scan", "Position verloren (Fitness %.2f, Überlappung %.2f, RMS %.2f)", r.fitness, r.overlap, r.rmse); } }
+    // verloren erst nach fünf Bildern und einer halben Sekunde ohne Treffer (bei 30 Bildern/s wären fünf Bilder nur 0,17 s)
+    if (tr_ != Track::Lost) { tr_ = Track::Weak; if (bad_ > 4 && t - tGood_ > 0.5) { tr_ = Track::Lost; tLost_ = t; relocIdx_ = 0; LOGW("scan", "Position verloren (Fitness %.2f, Überlappung %.2f, RMS %.2f)", r.fitness, r.overlap, r.rmse); } }
     goodRun_ = 0;
     if (hint_.empty()) hint_ = tr_ == Track::Lost ? "Zurück zu einer bereits gescannten Stelle" : "Langsamer bewegen";
   }
   // Live-Netz: so viele Kacheln, wie die Zeit erlaubt
   double now = nowSec();
-  if (tr_ != Track::Lost && now - lastMesh_ > 0.066) { live_.update(*vol_, 1.6f, procMs_ < 30 ? 48 : 20); lastMesh_ = nowSec(); }
+  if (tr_ != Track::Lost && now - lastMesh_ > 0.066) { live_.update(*vol_, 1.6f, procMs_ < 30 ? 48 : 20); lastMesh_ = nowSec(); tMesh += lastMesh_ - now; }
 }
 
 bool ScannerSession::relocalise(const TrackFrame& tf, const std::vector<Vec3f>& mk, double t, TrackResult& out) {
@@ -904,6 +995,7 @@ void ScannerSession::saveJson(bool complete) {
 }
 Json ScannerSession::scanStop(bool keep) {
   if (st_ != St::Scanning && st_ != St::Paused) { if (keep) throw Error("Es läuft kein Scan"); return ok(); }
+  if (st_ == St::Scanning) logPerf(keep ? "Scan beendet" : "Scan verworfen");
   st_ = St::Paused;
   if (search_.joinable()) { { std::lock_guard<std::mutex> v(volMu_); tr_ = Track::None; } search_.join(); }
   if (keep) { std::unique_lock<std::mutex> s(stMu_); stCv_.wait_for(s, std::chrono::seconds(20), [&] { return (store_.empty() && !storing_) || !storeError_.empty(); }); }
@@ -959,7 +1051,7 @@ void ScannerSession::rewind(int n) {
   for (auto& k : kfs_) {
     if (!rd.read(k, fd)) continue;
     downsampleDepth(fd.raw, law_, liveDiv_, zl);
-    halveDepth(zl, zt); depthNormals(zt, rigTrack_, nr);
+    if (rigTrack_.w == rigLive_.w) depthNormals(zl, rigTrack_, nr); else { halveDepth(zl, zt); depthNormals(zt, rigTrack_, nr); }
     IntegrateInput in; in.z = &zl; in.n = &nr; in.cam = &rigLive_; in.worldFromCam = k.pose; in.weight = 4; in.maxWeight = 160;
     ImageU8 h;
     if (!fd.jpeg.empty() && rigLive_.hasColor && !(h = decodeColor(rigLive_, fd.jpeg.data(), fd.jpeg.size(), 3, 2)).empty()) { registerColor(zl, rigLive_, h, reg); in.rgb = &reg; }
@@ -1123,7 +1215,8 @@ Json ScannerSession::status() {
     j["fpsDepth"] = a.fps; j["fpsIr"] = b.fps; j["fpsColor"] = c.fps;
     bad = a.bad + b.bad + c.bad + a.urbErrors + b.urbErrors + c.urbErrors;
   }
-  j["fpsTrack"] = streaming_ ? fpsTrack_ : 0.f; j["procMs"] = procMs_; j["dropped"] = dropped_; j["mbps"] = mbps_;
+  j["fpsTrack"] = streaming_ ? fpsTrack_ : 0.f; j["fpsCap"] = rateCap(); j["thermal"] = thermal_.load(); j["procMs"] = procMs_; j["fpsScan"] = fpsScan_.load(); j["procMsScan"] = procScan_.load();
+  { Json ps = Json::array(); for (auto& v : stage_) ps.push((double)std::lround(v.load() * 10) / 10); j["procStages"] = ps; } j["dropped"] = dropped_; j["mbps"] = mbps_;
   j["distance"] = centerZ_; j["distanceState"] = distState_; j["rangeMin"] = prof_.optMin; j["rangeMax"] = prof_.optMax;
   if (s == St::Preview || s == St::Scanning) { std::string h = depthHint(); if (!h.empty()) j["depthHint"] = h; }
   static const char* tn[] = {"none", "good", "weak", "lost"};
@@ -1148,7 +1241,9 @@ Json ScannerSession::status() {
   std::unique_lock<std::mutex> v(volMu_, std::try_to_lock);
   if (v.owns_lock()) { kf = kfs_.size(); fr = framesIn_; mem = vol_ ? vol_->memoryBytes() / 1e6 : 0; hint = hint_; }
   j["keyframes"] = kf; j["frames"] = fr; j["memoryMb"] = mem;
-  if (!hint.empty() && s == St::Scanning) j["trackHint"] = hint;
+  std::string th = hint;
+  if (th.empty() && s == St::Scanning && thermal_ >= 2 && rateCap() < fpsCfg_) th = "Handy ist warm – Bildrate vorübergehend auf " + std::to_string(rateCap()) + " Bilder/s gesenkt";
+  if (!th.empty() && s == St::Scanning) j["trackHint"] = th;
   return j;
 }
 
@@ -1320,16 +1415,19 @@ void ScannerSession::boardFrame(const ImageU16& raw, const Bundle& b) {
   auto say = [&](const std::string& t) { std::lock_guard<std::mutex> l(boardMu_); board_.hint = t; board_.good = false; board_.last.reset(); };
   if (!b.color || b.color->fmt != Fmt::Mjpg) return say("Warte auf das Farbbild …");
   if (std::fabs(b.color->t - b.depth->t) > 0.045) return;
-  ImageU8 g = decodeColor(rigLive_, b.color->data.data(), b.color->size, 1, 1);
+  // Stereo: beim Kalibrieren wird jedes Bild dicht gerechnet (raw liegt auf dem Speicherraster) und so ausgewertet wie bisher
+  const bool dense = stereo_ && liveDiv_ == 2;
+  const RigModel& cam = dense ? rigStore_ : rigLive_;
+  ImageU8 g = decodeColor(cam, b.color->data.data(), b.color->size, 1, 1);
   if (g.empty()) return;
-  ImageF z; downsampleDepth(raw, lawBase_, liveDiv_, z);
+  ImageF z; downsampleDepth(raw, lawBase_, dense ? 1 : liveDiv_, z);
   ImageU8 dummy(8, 8, 3), reg; Image<Vec2f> uv;
-  registerColor(z, rigLive_, dummy, reg, &uv);
+  registerColor(z, cam, dummy, reg, &uv);
   std::string why; std::vector<Marker2D> seen;
-  auto v = analyseBoard(z, rigLive_, uv, g, (float)g.w / rigLive_.cw, &why, &seen);
+  auto v = analyseBoard(z, cam, uv, g, (float)g.w / cam.cw, &why, &seen);
   std::lock_guard<std::mutex> l(boardMu_);
   auto& B = board_;
-  B.seen.clear(); for (size_t i = 0; i < seen.size() && i < 250; i++) B.seen.push_back({seen[i].u / rigLive_.cw, seen[i].v / rigLive_.ch});
+  B.seen.clear(); for (size_t i = 0; i < seen.size() && i < 250; i++) B.seen.push_back({seen[i].u / cam.cw, seen[i].v / cam.ch});
   B.good = false;
   if (!v) { B.hint = why; B.dots = 0; B.last.reset(); return; }
   B.distance = v->distance; B.tilt = v->tilt; B.dots = v->dots;

@@ -111,11 +111,18 @@ class ButtonTracker {
     fun reset() { last.clear(); primed = false }
 }
 
+/**
+ * Was Android am USB-Anschluss meldet. [scannerListed] = ein Scanner steht in der Geräteliste; [others] = übrige Geräte (z. B. ein Hub);
+ * [stuck] = ein Schritt der Anmeldung kehrt seit längerem nicht zurück ([stuckStep]).
+ */
+data class UsbPresence(val scannerListed: Boolean = false, val others: List<String> = emptyList(), val stuck: Boolean = false, val stuckStep: String = "")
+
 sealed interface ConnectionState {
     data object NoDevice : ConnectionState
     data class NeedCameraPermission(val device: String) : ConnectionState
     data class NeedUsbPermission(val device: String, val denied: Boolean = false) : ConnectionState
-    data class Connecting(val device: String) : ConnectionState
+    /** [attempt] > 1: Der erste Versuch schlug fehl, Scany versucht es selbst erneut. */
+    data class Connecting(val device: String, val attempt: Int = 1) : ConnectionState
     data class Connected(val handle: Long, val info: ScannerInfo) : ConnectionState
     /** Verbindung weg; [scanning] = ein laufender Scan wartet auf das Gerät, [switching] = erwarteter Neustart nach dem Umschalten der Betriebsart. */
     data class Lost(val device: String, val scanning: Boolean, val secondsLeft: Int, val switching: Boolean = false) : ConnectionState

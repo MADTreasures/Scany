@@ -57,6 +57,19 @@ import java.util.zip.ZipOutputStream
 
 /** Ergebnis der Ebenen-Messung in mm. */
 data class PlaneResult(val rms: Double, val distance: Double, val scaleHint: String)
+/** Rolle des USB-C-Anschlusses, soweit das System sie Apps zeigt (oft gesperrt – dann steht das hier). */
+private fun portState(): String = buildString {
+    append("USB-C-Anschluss:")
+    val ports = runCatching { File("/sys/class/typec").listFiles()?.filter { it.name.startsWith("port") }?.sortedBy { it.name } }.getOrNull()
+    if (ports.isNullOrEmpty()) { append(" nicht lesbar\n"); return@buildString }
+    append('\n')
+    for (p in ports) {
+        val v = listOf("data_role", "power_role", "power_operation_mode", "vconn_source", "orientation", "type", "accessory_mode", "usb_power_delivery_revision")
+            .mapNotNull { k -> runCatching { File(p, k).readText().trim() }.getOrNull()?.takeIf { it.isNotEmpty() }?.let { "$k=$it" } }
+        append("  ${p.name}: ").append(if (v.isEmpty()) "gesperrt" else v.joinToString()).append('\n')
+    }
+}
+
 data class DiagnosisUiState(val log: List<String> = emptyList(), val busy: Busy? = null, val plane: PlaneResult? = null, val message: String? = null, val share: File? = null)
 
 class DiagnosisViewModel(app: Application) : AndroidViewModel(app) {
@@ -113,10 +126,14 @@ class DiagnosisViewModel(app: Application) : AndroidViewModel(app) {
             File(dir, "app.txt").writeText(buildString {
                 append(note); append("Scany ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}), Kern ${runCatching { Native.version() }.getOrElse { "nicht geladen: ${it.message}" }}\n")
                 append("${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}), ${if (Build.VERSION.SDK_INT >= 31) Build.SOC_MODEL else Build.HARDWARE}\n")
-                append("Verbindung: ${con.state.value}\nUSB: ${con.usbInfo.value}\nStrom: ${app.power.state.value}\nScan-Vorgaben: ${app.settings.scan.value}\n")
+                append("Verbindung: ${con.state.value}\nAnschluss: ${con.presence.value}\nUSB: ${con.usbInfo.value}\nStrom: ${app.power.state.value}\nScan-Vorgaben: ${app.settings.scan.value}\n")
+                append(portState())
                 con.rawDescriptors()?.let { append("Deskriptoren: ").append(it.joinToString("") { b -> "%02x".format(b) }).append('\n') }
             })
             File(dir, "log.txt").writeText((AppLog.all() + runCatching { Native.logSince(0L).toList() }.getOrDefault(emptyList())).joinToString("\n"))
+            // Dauerprotokoll über alle Sitzungen: zeigt auch frühere Anmeldeversuche, Abstürze und Neustarts
+            AppLog.sync()
+            File(dir, "verlauf.txt").outputStream().use { o -> AppLog.files().forEach { f -> runCatching { f.inputStream().use { it.copyTo(o) } } } }
             val out = File(app.cacheDir, "share").apply { deleteRecursively(); mkdirs() }.let { File(it, "scany-diagnose-$stamp.zip") }
             ZipOutputStream(out.outputStream().buffered()).use { z -> dir.walkTopDown().filter { it.isFile }.forEach { f -> z.putNextEntry(ZipEntry(f.relativeTo(dir).path)); f.inputStream().use { it.copyTo(z) }; z.closeEntry() } }
             _ui.update { it.copy(share = out) }
